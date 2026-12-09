@@ -49,7 +49,7 @@ cd "$work"
 apt-get source iio-sensor-proxy
 srcdir=$(find "$work" -mindepth 1 -maxdepth 1 -type d -name 'iio-sensor-proxy-*' | head -n 1)
 cd "$srcdir"
-install -m 0644 /buffered-iio.patch debian/patches/clover-buffered-iio.patch
+install -D -m 0644 /buffered-iio.patch debian/patches/clover-buffered-iio.patch
 printf '\n%s\n' clover-buffered-iio.patch >> debian/patches/series
 patch --batch --forward --fuzz=0 -p1 < debian/patches/clover-buffered-iio.patch
 base_ver=$(dpkg-parsechangelog -S Version)
