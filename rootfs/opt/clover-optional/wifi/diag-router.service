@@ -1,0 +1,14 @@
+[Unit]
+Description=Qualcomm DIAG router (diag-router)
+After=systemd-modules-load.service
+
+[Service]
+ExecStart=/usr/local/libexec/diag-router
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

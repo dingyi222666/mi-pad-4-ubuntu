@@ -1,0 +1,49 @@
+#!/bin/sh
+set -eu
+
+charger=/sys/class/power_supply/pm660-charger
+battery=/sys/class/power_supply/qcom-battery
+behaviour=$charger/charge_behaviour
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+current_mode() {
+    sed -n 's/.*\[\([^]]*\)\].*/\1/p' "$behaviour"
+}
+
+set_mode() {
+    [ "$(id -u)" -eq 0 ] || fail 'Use sudo to change the charging mode.'
+    case " $(tr -d '[]' < "$behaviour") " in
+        *" $1 "*) ;;
+        *) fail "PM660 does not advertise $1." ;;
+    esac
+    printf '%s\n' "$1" > "$behaviour" || fail "Could not select $1."
+    [ "$(current_mode)" = "$1" ] || fail "PM660 did not enter $1."
+}
+
+show_status() {
+    printf 'mode=%s\n' "$(current_mode)"
+    for field in online current_now voltage_now; do
+        if [ -r "$charger/$field" ]; then printf 'usb_%s=%s\n' "$field" "$(cat "$charger/$field")"; fi
+    done
+    for field in status capacity current_now; do
+        if [ -r "$battery/$field" ]; then printf 'battery_%s=%s\n' "$field" "$(cat "$battery/$field")"; fi
+    done
+}
+
+[ "$#" -le 1 ] || fail 'Usage: clover-charge [status|auto|inhibit]'
+[ -r "$behaviour" ] || fail 'PM660 charge control is not available.'
+case "${1:-status}" in
+    status) ;;
+    auto) set_mode auto ;;
+    inhibit)
+        [ "$(cat "$charger/online")" = 1 ] || fail 'Connect external USB power first.'
+        [ "$(cat "$battery/capacity")" -ge 30 ] || fail 'Charge the battery to at least 30% first.'
+        set_mode inhibit-charge
+        ;;
+    *) fail 'Usage: clover-charge [status|auto|inhibit]' ;;
+esac
+show_status

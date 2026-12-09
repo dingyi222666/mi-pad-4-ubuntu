@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+export XDG_CURRENT_DESKTOP=labwc
+export XDG_SESSION_TYPE=wayland
+export XCURSOR_SIZE=30
+
+if systemd-cat -t clover-labwc /usr/bin/labwc --verbose; then
+    exit 0
+fi
+exec systemd-cat -t clover-labwc env WLR_RENDERER=pixman /usr/bin/labwc --verbose

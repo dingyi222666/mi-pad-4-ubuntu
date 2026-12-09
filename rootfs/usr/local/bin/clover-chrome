@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+# Clear Nix HyprYou runtime variables so Chrome uses Ubuntu's patched system Mesa 25.2.8 (+clover1).
+# Freedreno A512 2D blit fix (MR !45483 backport) is built in; FD_MESA_DEBUG=noblit is not used.
+unset LD_LIBRARY_PATH LD_PRELOAD __EGL_VENDOR_LIBRARY_FILENAMES GBM_BACKENDS_PATH LIBGL_DRIVERS_PATH
+unset GIO_EXTRA_MODULES GI_TYPELIB_PATH GDK_PIXBUF_MODULE_FILE GTK_PATH
+
+exec /opt/google/chrome/google-chrome "$@" \
+    --ozone-platform=wayland \
+    --use-gl=angle \
+    --use-angle=gles \
+    --disable-software-rasterizer

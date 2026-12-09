@@ -1,0 +1,97 @@
+#!/bin/busybox sh
+set -eu
+export PATH=/bin
+
+busybox mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+busybox mount -t proc proc /proc
+busybox mount -t sysfs sysfs /sys
+
+log() {
+    printf 'clover-init: %s\n' "$*"
+    printf '<5>clover-init: %s\n' "$*" > /dev/kmsg
+}
+
+halt() {
+    log "FATAL: $*"
+    while :; do busybox sleep 60; done
+}
+
+ext4_uuid_hex() {
+    magic=$(busybox dd if="$1" bs=1 skip=1080 count=2 2>/dev/null | busybox od -An -tx1)
+    [ "$magic" = ' 53 ef' ] || return 1
+    busybox dd if="$1" bs=1 skip=1128 count=16 2>/dev/null | busybox od -An -tx1 | busybox tr -d ' \n'
+}
+
+mode=$(busybox cat /root-mode 2>/dev/null) || halt 'missing /root-mode'
+expected_uuid=$(busybox cat /root-uuid.hex 2>/dev/null) || halt 'missing /root-uuid.hex'
+[ "${#expected_uuid}" = 32 ] || halt 'invalid /root-uuid.hex'
+case "$expected_uuid" in *[!0-9a-f]*|00000000000000000000000000000000) halt 'invalid /root-uuid.hex' ;; esac
+
+expected_kernel=$(busybox cat /kernel-id.hex 2>/dev/null || true)
+
+boot_emmc() {
+    image_rel=$(busybox cat /root-image.path 2>/dev/null || printf 'var/lib/clover-emmc/root.ext4')
+    busybox mkdir -p /host
+    userdata=
+    for attempt in $(busybox seq 1 30); do
+        for part in /sys/class/block/mmcblk[0-9]*p[0-9]*; do
+            [ -r "$part/uevent" ] || continue
+            busybox grep -qx PARTNAME=userdata "$part/uevent" || continue
+            name=${part##*/}
+            [ "$(busybox cat "/sys/class/block/${name%p*}/removable")" = 0 ] || continue
+            [ -b "/dev/$name" ] || continue
+            userdata="/dev/$name"
+            break
+        done
+        [ -n "$userdata" ] && break
+        busybox sleep 1
+    done
+    [ -n "$userdata" ] || halt 'internal userdata partition not found'
+    busybox mount -t ext4 -o rw,noatime "$userdata" /host || halt "failed to mount $userdata"
+    image="/host/$image_rel"
+    [ -f "$image" ] && [ ! -L "$image" ] || halt "root image not found: $image_rel"
+    actual_uuid=$(ext4_uuid_hex "$image") || halt "not a valid ext4 image: $image_rel"
+    [ "$actual_uuid" = "$expected_uuid" ] || halt "root image UUID mismatch ($actual_uuid != $expected_uuid)"
+    busybox mount -t ext4 -o loop,rw,noatime "$image" /newroot || halt "failed to loop-mount $image_rel"
+}
+
+boot_sd() {
+    root=
+    for attempt in $(busybox seq 1 30); do
+        for part in /sys/class/block/mmcblk[0-9]*p[0-9]*; do
+            [ -f "$part/partition" ] || continue
+            name=${part##*/}
+            [ "$(busybox cat "/sys/class/block/${name%p*}/removable")" = 1 ] || continue
+            dev="/dev/$name"
+            [ -b "$dev" ] || continue
+            actual_uuid=$(ext4_uuid_hex "$dev") || continue
+            [ "$actual_uuid" = "$expected_uuid" ] || continue
+            [ -z "$root" ] || halt 'multiple removable partitions match expected UUID'
+            root="$dev"
+        done
+        [ -n "$root" ] && break
+        busybox sleep 1
+    done
+    [ -n "$root" ] || halt 'no matching microSD ext4 partition found'
+    busybox mount -t ext4 -o rw,noatime "$root" /newroot || halt "failed to mount $root"
+}
+
+case "$mode" in
+    emmc) boot_emmc ;;
+    sd)   boot_sd ;;
+    *)    halt "unsupported root mode: $mode" ;;
+esac
+
+[ -x /newroot/sbin/init ] || halt '/sbin/init missing in rootfs'
+if [ -n "$expected_kernel" ] && [ -r /newroot/etc/clover-kernel-id ]; then
+    actual_kernel=$(busybox cat /newroot/etc/clover-kernel-id)
+    [ "$actual_kernel" = "$expected_kernel" ] || halt 'kernel identity mismatch between boot.img and rootfs'
+fi
+[ -s "/newroot/lib/modules/$(busybox uname -r)/modules.dep" ] || halt 'matching kernel modules missing in rootfs'
+
+log "switching root (mode=$mode, uuid=$expected_uuid)"
+for fs in proc sys dev; do
+    busybox mount --move "/$fs" "/newroot/$fs" || halt "failed to move /$fs"
+done
+exec busybox switch_root /newroot /sbin/init

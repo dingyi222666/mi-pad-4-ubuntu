@@ -1,0 +1,4 @@
+swaybg -i "$HOME/.config/labwc/wallpaper.png" -m fill &
+waybar &
+mako &
+swayidle -w timeout 180 'wlopm --off \*' resume 'wlopm --on \*' &

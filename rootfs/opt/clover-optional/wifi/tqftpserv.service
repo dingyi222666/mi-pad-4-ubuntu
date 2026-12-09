@@ -1,0 +1,16 @@
+[Unit]
+Description=Qualcomm TFTP firmware server (tqftpserv)
+After=lib-firmware-qcom-modem.mount systemd-modules-load.service
+Requires=lib-firmware-qcom-modem.mount
+
+[Service]
+ExecStart=/usr/local/libexec/tqftpserv -d
+BindReadOnlyPaths=/lib/firmware/qcom/modem/image:/usr/lib/firmware
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

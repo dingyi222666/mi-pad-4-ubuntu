@@ -1,0 +1,68 @@
+#!/bin/sh
+set -eu
+
+action=${1:-status}
+case "$action" in
+    on|off|reset|status) ;;
+    *) printf 'Usage: clover-touch [on|off|reset|status]\n' >&2; exit 2 ;;
+esac
+
+if [ "$action" != status ] && [ "$(id -u)" -ne 0 ]; then
+    printf 'Run with sudo to change touchscreen state.\n' >&2
+    exit 1
+fi
+
+touch_node=/sys/firmware/devicetree/base/soc@0/i2c@c177000/touchscreen@38
+driver=/sys/bus/i2c/drivers/edt_ft5x06
+
+if [ -r "$touch_node/status" ] && [ "$(tr -d '\000' < "$touch_node/status")" = disabled ]; then
+    printf 'Touchscreen disabled in the boot DTB; boot the touch-enabled image first.\n' >&2
+    [ "$action" = status ]
+    exit
+fi
+
+device=
+for candidate in /sys/bus/i2c/devices/*-0038; do
+    [ "$(readlink -f "$candidate/of_node" 2>/dev/null)" = "$touch_node" ] || continue
+    device=$candidate
+    break
+done
+if [ -z "$device" ]; then
+    printf 'Clover touchscreen I2C device not found.\n' >&2
+    exit 1
+fi
+
+if [ "$action" != status ]; then
+    exec 9< "$device"
+    flock -x -w 3 9
+fi
+
+case "$action" in
+    on)
+        if [ ! -e "$driver/${device##*/}" ]; then
+            modprobe edt_ft5x06
+            if [ ! -e "$driver/${device##*/}" ]; then
+                printf '%s\n' "${device##*/}" > "$driver/bind"
+            fi
+        fi
+        ;;
+    off)
+        if [ -e "$driver/${device##*/}" ]; then
+            printf '%s\n' "${device##*/}" > "$driver/unbind"
+        fi
+        ;;
+    reset)
+        [ -e "$driver/${device##*/}" ] || exit 0
+        printf '%s\n' "${device##*/}" > "$driver/unbind"
+        sleep 0.4
+        printf '%s\n' "${device##*/}" > "$driver/bind"
+        ;;
+esac
+
+if [ -e "$driver/${device##*/}" ]; then
+    printf 'Touchscreen on (%s).\n' "${device##*/}"
+    [ "$action" != off ]
+else
+    printf 'Touchscreen off (%s).\n' "${device##*/}"
+    [ "$action" != on ]
+fi

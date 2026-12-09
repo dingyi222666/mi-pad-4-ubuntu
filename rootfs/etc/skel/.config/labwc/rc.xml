@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<labwc_config>
+  <theme>
+    <name>Adwaita</name>
+    <cornerRadius>16</cornerRadius>
+  </theme>
+  <keyboard>
+    <default />
+    <keybind key="W-Return"><action name="Execute" command="foot" /></keybind>
+    <keybind key="W-space"><action name="Execute" command="wofi --show drun" /></keybind>
+    <keybind key="W-e"><action name="Execute" command="thunar" /></keybind>
+    <keybind key="W-F12"><action name="Execute" command="clover-desktop-control screen-toggle" /></keybind>
+    <keybind key="XF86AudioRaiseVolume"><action name="Execute" command="wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+" /></keybind>
+    <keybind key="XF86AudioLowerVolume"><action name="Execute" command="wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%-" /></keybind>
+    <keybind key="XF86AudioMute"><action name="Execute" command="wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle" /></keybind>
+    <keybind key="XF86MonBrightnessUp"><action name="Execute" command="clover-desktop-control brighter" /></keybind>
+    <keybind key="XF86MonBrightnessDown"><action name="Execute" command="clover-desktop-control dimmer" /></keybind>
+    <keybind key="XF86Display"><action name="Execute" command="clover-desktop-control screen-toggle" /></keybind>
+    <keybind key="XF86PowerOff"><action name="Execute" command="clover-desktop-control screen-toggle" /></keybind>
+  </keyboard>
+</labwc_config>

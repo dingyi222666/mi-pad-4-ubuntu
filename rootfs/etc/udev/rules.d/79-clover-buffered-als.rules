@@ -1,0 +1,1 @@
+ACTION!="remove", SUBSYSTEM=="iio", ATTR{name}=="qcom-smgr-light", TEST=="scan_elements/in_illuminance_en", ENV{IIO_SENSOR_PROXY_TYPE}+="iio-buffer-als"

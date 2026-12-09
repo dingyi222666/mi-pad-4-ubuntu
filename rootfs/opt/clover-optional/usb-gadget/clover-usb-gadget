@@ -1,0 +1,61 @@
+#!/bin/sh
+set -eu
+
+# Minimal Linux ConfigFS USB RNDIS gadget setup.
+# IP address (172.16.42.1/24) is managed declaratively by systemd-networkd (10-clover-usb0.network).
+gadget=/sys/kernel/config/usb_gadget/clover
+config="$gadget/configs/c.1"
+function="$gadget/functions/rndis.usb0"
+
+stop_gadget() {
+    [ -d "$gadget" ] || return 0
+    printf '\n' > "$gadget/UDC" 2>/dev/null || true
+    for link in "$gadget/os_desc/c.1" "$config/rndis.usb0"; do
+        [ -L "$link" ] && unlink "$link"
+    done
+    for dir in "$function" "$config/strings/0x409" "$config" "$gadget/strings/0x409" "$gadget"; do
+        [ -d "$dir" ] && rmdir "$dir"
+    done
+}
+
+case "${1:-start}" in
+    stop) stop_gadget; exit 0 ;;
+    start) ;;
+    *) exit 2 ;;
+esac
+
+[ -d /sys/kernel/config/usb_gadget ] || modprobe libcomposite
+i=0
+while :; do
+    set -- /sys/class/udc/*
+    if [ "$#" -eq 1 ] && [ -e "$1" ]; then
+        controller=${1##*/}
+        break
+    fi
+    i=$((i + 1))
+    [ "$i" -lt 15 ] || { echo "No USB device controller found" >&2; exit 1; }
+    sleep 1
+done
+
+stop_gadget
+trap 'stop_gadget || true' EXIT
+mkdir "$gadget"
+printf '0x1d6b\n' > "$gadget/idVendor"
+printf '0x0104\n' > "$gadget/idProduct"
+printf '0xef\n'   > "$gadget/bDeviceClass"
+printf '0x02\n'   > "$gadget/bDeviceSubClass"
+printf '0x01\n'   > "$gadget/bDeviceProtocol"
+mkdir "$gadget/strings/0x409" "$config" "$config/strings/0x409" "$function"
+printf 'Clover\n'                     > "$gadget/strings/0x409/manufacturer"
+printf 'Clover Ubuntu USB Ethernet\n' > "$gadget/strings/0x409/product"
+printf 'CLOVERUBUNTU\n'               > "$gadget/strings/0x409/serialnumber"
+printf 'USB Ethernet\n'               > "$config/strings/0x409/configuration"
+printf 'RNDIS\n'                      > "$function/os_desc/interface.rndis/compatible_id"
+printf '5162001\n'                    > "$function/os_desc/interface.rndis/sub_compatible_id"
+printf '1\n'                          > "$gadget/os_desc/use"
+printf '0xcd\n'                       > "$gadget/os_desc/b_vendor_code"
+printf 'MSFT100\n'                    > "$gadget/os_desc/qw_sign"
+ln -s "$function" "$config/rndis.usb0"
+ln -s "$config" "$gadget/os_desc/c.1"
+printf '%s\n' "$controller" > "$gadget/UDC"
+trap - EXIT

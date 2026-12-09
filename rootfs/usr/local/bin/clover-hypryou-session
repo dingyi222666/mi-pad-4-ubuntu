@@ -1,0 +1,44 @@
+#!/bin/sh
+set -eu
+
+runtime=/opt/clover-hypryou
+
+start_hypryou() (
+    set -eu
+    hyprland=$(cat "$runtime/hyprland.path") || exit 1
+    hypryou=$(cat "$runtime/hypryou.path") || exit 1
+    mesa=$(cat "$runtime/mesa.path") || exit 1
+    [ -x "$hyprland/bin/start-hyprland" ] && [ -x "$hypryou/bin/hypryou-start" ] || exit 1
+    [ -d "$mesa/lib/dri" ] || exit 1
+    terminal=foot
+    if command -v alacritty >/dev/null 2>&1; then terminal=alacritty; fi
+    browser=xdg-open
+    if command -v clover-chrome >/dev/null 2>&1; then browser=clover-chrome; fi
+    config=${XDG_CONFIG_HOME:-$HOME/.config}/hypryou
+    mkdir -p "$HOME/.cache/hypryou/colors" "$config" || exit 1
+    if [ ! -e "$config/settings.json" ]; then
+        wallpaper=
+        if [ -f "$runtime/default-wallpaper.jpg" ] && [ -r "$runtime/default-wallpaper.jpg" ]; then
+            wallpaper=",\"appearance.wallpaper\":\"$runtime/default-wallpaper.jpg\""
+        fi
+        (set -C; printf '{"__version__":1,"apps.files":"thunar","apps.terminal":"%s","apps.browser":"%s","cursor.name":"Adwaita","cursor.size":36,"idle.ac.lock":0,"idle.ac.dpms":180,"idle.ac.sleep":0,"idle.battery.lock":0,"idle.battery.dpms":180,"idle.battery.sleep":0,"blur.enabled":false,"shadow.render_power":4%s}\n' "$terminal" "$browser" "$wallpaper" > "$config/settings.json") || exit 1
+    fi
+    export XDG_CURRENT_DESKTOP=Hyprland XDG_SESSION_DESKTOP=Hyprland XDG_SESSION_TYPE=wayland
+    export XDG_UTILS_TERMINAL="$terminal" XCURSOR_THEME=Adwaita XCURSOR_SIZE=36
+    export GSK_RENDERER=gl
+    export PATH="$hypryou/bin:$hyprland/bin:$PATH"
+    export XDG_DATA_DIRS="$hypryou/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    export __EGL_VENDOR_LIBRARY_FILENAMES="$mesa/share/glvnd/egl_vendor.d/50_mesa.json:/usr/share/glvnd/egl_vendor.d/50_mesa.json"
+    export GBM_BACKENDS_PATH="$mesa/lib/gbm:/usr/lib/aarch64-linux-gnu/gbm"
+    export LIBGL_DRIVERS_PATH="$mesa/lib/dri:/usr/lib/aarch64-linux-gnu/dri"
+    export CLOVER_HYPRYOU_MAIN="$hypryou/share/hypryou/hyprland/main.lua"
+    hypr_config=$CLOVER_HYPRYOU_MAIN
+    if [ -r /etc/xdg/hypr/clover-hypryou.lua ]; then
+        hypr_config=/etc/xdg/hypr/clover-hypryou.lua
+    fi
+    exec systemd-cat -t clover-hypryou "$hyprland/bin/start-hyprland" --no-nixgl -- \
+        --config "$hypr_config"
+)
+
+if start_hypryou; then exit 0; fi
+exec /usr/local/bin/clover-desktop-session

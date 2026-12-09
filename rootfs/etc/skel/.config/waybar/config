@@ -1,0 +1,20 @@
+{
+  "layer": "top",
+  "position": "top",
+  "height": 45,
+  "margin-top": 12,
+  "margin-left": 14,
+  "margin-right": 14,
+  "modules-left": ["custom/apps", "custom/terminal", "wlr/taskbar"],
+  "modules-center": ["clock"],
+  "modules-right": ["network", "pulseaudio", "backlight", "battery", "custom/screen"],
+  "custom/apps": {"format": "Apps", "on-click": "wofi --show drun", "tooltip": false},
+  "custom/terminal": {"format": "Terminal", "on-click": "foot", "tooltip": false},
+  "wlr/taskbar": {"format": "{icon}", "icon-size": 20, "on-click": "activate", "tooltip-format": "{title}"},
+  "clock": {"format": "{:%a  %H:%M}", "tooltip-format": "{:%A, %d %B %Y}"},
+  "network": {"format-wifi": "Wi-Fi {signalStrength}%", "format-ethernet": "USB LAN", "format-disconnected": "Offline", "on-click": "foot -e nmtui"},
+  "pulseaudio": {"format": "Vol {volume}%", "format-muted": "Muted", "scroll-step": 5, "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"},
+  "backlight": {"device": "backlight", "format": "Light {percent}%", "on-scroll-up": "clover-desktop-control brighter", "on-scroll-down": "clover-desktop-control dimmer"},
+  "battery": {"format": "{capacity}%", "format-charging": "+{capacity}%", "states": {"warning": 25, "critical": 10}},
+  "custom/screen": {"format": "Screen", "on-click": "clover-desktop-control screen-toggle", "tooltip": false}
+}

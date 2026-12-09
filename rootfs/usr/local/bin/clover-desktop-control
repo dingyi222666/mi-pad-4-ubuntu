@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+
+case "${1:-}" in
+    brighter|dimmer)
+        for backlight in /sys/class/backlight/*; do
+            [ -r "$backlight/max_brightness" ] && break
+        done
+        [ -r "$backlight/max_brightness" ] || exit 1
+        maximum=$(cat "$backlight/max_brightness")
+        current=$(cat "$backlight/brightness")
+        step=$((maximum / 20))
+        [ "$step" -gt 0 ] || step=1
+        if [ "$1" = brighter ]; then
+            next=$((current + step)); [ "$next" -le "$maximum" ] || next=$maximum
+        else
+            next=$((current - step)); [ "$next" -ge "$step" ] || next=$step
+        fi
+        exec busctl --system call org.freedesktop.login1 /org/freedesktop/login1/session/auto \
+            org.freedesktop.login1.Session SetBrightness ssu backlight "${backlight##*/}" "$next"
+        ;;
+    screen-toggle|screen-off|screen-on)
+        case "$1" in
+            screen-toggle) operation=--toggle ;;
+            screen-off) operation=--off ;;
+            screen-on) operation=--on ;;
+        esac
+        exec wlopm "$operation" '*'
+        ;;
+    *) exit 2 ;;
+esac

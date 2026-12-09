@@ -1,0 +1,4 @@
+[Default Applications]
+text/html=clover-chrome.desktop;
+x-scheme-handler/http=clover-chrome.desktop;
+x-scheme-handler/https=clover-chrome.desktop;
