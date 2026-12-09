@@ -22,5 +22,11 @@ patches/iio/qcom-smgr-buffer-scan.patch
 # Power: PM660 SMBX USB telemetry while inhibiting charge
 patches/power/qcom-smbx-usb-input-telemetry.patch
 
+# CPU frequency scaling: SDM660 CPRh + SAW v4.1 L2 AVS + OS-programmed OSM (qcom-cpufreq-hw)
+patches/cpufreq/01-pmdomain-qcom-cpr3-sdm660-cprh.patch
+patches/cpufreq/02-soc-qcom-spm-saw41-sdm660-avs.patch
+patches/cpufreq/03-opp-debugfs-double-init.patch
+patches/cpufreq/04-cpufreq-qcom-hw-sdm660-osm.patch
+
 # Touch: full 10-point frame + unused slot release (set CLOVER_DISABLE_TOUCH=yes to disable in DT instead)
 patches/input/clover-ft5x06-full-frame.patch

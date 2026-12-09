@@ -57,7 +57,9 @@ if [[ $disable_touch == yes ]]; then
 fi
 
 board_dts="$src/arch/arm64/boot/dts/qcom/sdm660-xiaomi-clover.dts"
-cat "$repo_root/kernel/dts/clover-speakers.dtsi" "$repo_root/kernel/dts/clover-status-led.dtsi" >> "$board_dts"
+cat "$repo_root/kernel/dts/clover-speakers.dtsi" \
+    "$repo_root/kernel/dts/clover-status-led.dtsi" \
+    "$repo_root/kernel/dts/clover-cpufreq.dtsi" >> "$board_dts"
 
 build=(make -C "$src" O="$kbuild" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-)
 "${build[@]}" sdm660_defconfig
@@ -72,7 +74,8 @@ fi
 "${build[@]}" olddefconfig
 
 for opt in CONFIG_SECURITY_APPARMOR=y CONFIG_SECURITY_NETWORK=y CONFIG_SECURITYFS=y \
-           CONFIG_AUDIT=y CONFIG_SWAP=y CONFIG_ZRAM=y; do
+           CONFIG_AUDIT=y CONFIG_SWAP=y CONFIG_ZRAM=y \
+           CONFIG_QCOM_CPR3=y CONFIG_QCOM_SPM=y CONFIG_ARM_QCOM_CPUFREQ_HW=y; do
     grep -qx "$opt" "$kbuild/.config" || { echo "Missing required kconfig: $opt" >&2; exit 1; }
 done
 grep -q '^CONFIG_LSM=".*[,\"]apparmor[,\"]' "$kbuild/.config"
@@ -84,6 +87,8 @@ echo "[kernel] Building $dtb, Image.gz, and modules..."
 compiled_dtb="$kbuild/arch/arm64/boot/dts/qcom/$dtb"
 test "$(fdtget -t s "$compiled_dtb" / compatible)" = "xiaomi,clover-lte qcom,sdm660"
 test "$(fdtget -t s "$compiled_dtb" /soc@0/spmi@800f000/pmic@3/pwm/led@3 linux,default-trigger)" = "qcom-battery-charging-or-full"
+test "$(fdtget -t s "$compiled_dtb" /soc@0/cpufreq@179c1000 compatible)" = "qcom,sdm660-cpufreq-hw"
+test "$(fdtget -t s "$compiled_dtb" /soc@0/power-controller@179c8000 compatible)" = "qcom,sdm660-cprh qcom,cprh"
 for codec in 4c 4e; do
     test "$(fdtget -t s "$compiled_dtb" "/soc@0/i2c@c1b6000/audio-codec@$codec" compatible)" = "ti,tas2557"
 done
