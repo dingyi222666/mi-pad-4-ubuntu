@@ -72,6 +72,10 @@ chmod 0755 "$root/usr/sbin/policy-rc.d"
 inside=(chroot "$root" env DEBIAN_FRONTEND=noninteractive)
 test "$("${inside[@]}" dpkg --print-architecture)" = arm64
 
+if [[ -n ${UBUNTU_PORTS_MIRROR:-} && -f $root/etc/apt/sources.list.d/ubuntu.sources ]]; then
+    sed -i "s|http://ports.ubuntu.com/ubuntu-ports|${UBUNTU_PORTS_MIRROR}|g" "$root/etc/apt/sources.list.d/ubuntu.sources"
+fi
+
 "${inside[@]}" apt-get -o Acquire::Retries=2 update
 packages=(
     systemd-sysv systemd-timesyncd systemd-resolved systemd-zram-generator

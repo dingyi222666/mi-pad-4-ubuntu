@@ -26,17 +26,21 @@ docker run --rm -i --platform linux/arm64 \
     --mount "type=bind,src=$patchfile,dst=/a512.patch,readonly" \
     --mount "type=bind,src=$publish,dst=/output" \
     "$UBUNTU_ARM64_BUILDER_IMAGE" \
-    bash -s -- "$UBUNTU_MESA_VERSION" "$UBUNTU_MESA_LOCAL_SUFFIX" "$jobs" <<'BUILD'
+    bash -s -- "$UBUNTU_MESA_VERSION" "$UBUNTU_MESA_LOCAL_SUFFIX" "$jobs" "$UBUNTU_PORTS_MIRROR" <<'BUILD'
 set -euo pipefail
 version=$1
 suffix=$2
 jobs=$3
+mirror=$4
 [[ $(dpkg --print-architecture) == arm64 ]]
 export DEBIAN_FRONTEND=noninteractive DEB_BUILD_OPTIONS="parallel=$jobs noautodbgsym"
 
 # Enable deb-src entries in Ubuntu 24.04 deb822 sources
 if [[ -f /etc/apt/sources.list.d/ubuntu.sources ]]; then
     sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+    if [[ -n $mirror ]]; then
+        sed -i "s|http://ports.ubuntu.com/ubuntu-ports|${mirror}|g" /etc/apt/sources.list.d/ubuntu.sources
+    fi
 fi
 
 apt-get -q update

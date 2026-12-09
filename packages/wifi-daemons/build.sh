@@ -31,11 +31,15 @@ docker run --rm -i --platform linux/arm64 \
     --mount "type=bind,src=$diag_archive,dst=/diag.tar.gz,readonly" \
     --mount "type=bind,src=$publish,dst=/output" \
     "$UBUNTU_ARM64_BUILDER_IMAGE" \
-    bash -s -- "$jobs" <<'BUILD'
+    bash -s -- "$jobs" "$UBUNTU_PORTS_MIRROR" <<'BUILD'
 set -euo pipefail
 jobs=$1
+mirror=$2
 [[ $(dpkg --print-architecture) == arm64 ]]
 export DEBIAN_FRONTEND=noninteractive
+if [[ -n $mirror && -f /etc/apt/sources.list.d/ubuntu.sources ]]; then
+    sed -i "s|http://ports.ubuntu.com/ubuntu-ports|${mirror}|g" /etc/apt/sources.list.d/ubuntu.sources
+fi
 
 apt-get -q update
 apt-get -qy --no-install-recommends install build-essential meson ninja-build pkgconf libqrtr-dev libudev-dev
