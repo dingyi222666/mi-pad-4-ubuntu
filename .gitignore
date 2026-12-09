@@ -1,0 +1,31 @@
+# Build workspaces, downloads, and private outputs
+build/
+work/
+out/
+downloads/
+artifacts/
+*.img
+*.ext4
+*.ext4.zst
+*.squashfs
+*.tar.gz
+*.tar.xz
+*.deb
+*.ko
+*.ko.zst
+
+# Private device credentials, firmware dumps, and Wi-Fi profiles
+*.key
+*.pub
+*.pem
+*.nmconnection
+*.mac
+firmware-local/
+
+# Python & OS junk
+__pycache__/
+*.py[cod]
+.DS_Store
+._*
+*.swp
+*~
