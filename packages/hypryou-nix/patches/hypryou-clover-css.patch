@@ -1,0 +1,160 @@
+Subject: [PATCH] Keep the last working HyprYou stylesheet on Sass failure
+
+The Sass CLI writes error CSS into its output by default. Only publish a
+successful compilation, and don't let an older asynchronous completion
+overwrite a newer request.
+
+Reset inherited GTK control chrome inside HyprYou. Explicit outlined and
+elevated variants still define their own edges, and keyboard focus stays visible.
+
+--- a/hypryou-assets/scss/_misc.scss
++++ b/hypryou-assets/scss/_misc.scss
+@@ -22,6 +22,16 @@ box {
+     margin: 0;
+ }
+ 
++button {
++    border: none;
++    box-shadow: none;
++}
++
++button:focus-visible:not(.combo) {
++    outline: 0.0625rem solid $primary;
++    outline-offset: -0.125rem;
++}
++
+ separator {
+     background-color: $outlineVariant;
+     margin-top: 0.5rem;
+@@ -131,6 +141,8 @@ switch {
+     slider {
+         border-radius: 50%;
++        border: none;
+         background-color: $outline;
++        background-image: none;
+         box-shadow: none;
+         min-width: 1.125rem;
+         min-height: 1.125rem;
+--- a/hypryou-assets/scss/_settings.scss
++++ b/hypryou-assets/scss/_settings.scss
+@@ -420,7 +420,12 @@ window.settings {
+         .entry {
+             color: $onSurface;
+             min-height: 0;
+             padding: 0;
++            border: none;
++            outline: none;
++            box-shadow: none;
+             background-color: transparent;
++            background-image: none;
++            border-radius: 0;
+             placeholder {
+                 opacity: 1;
+--- a/hypryou/utils/styles.py
++++ b/hypryou/utils/styles.py
+@@ -1,4 +1,4 @@
+-from repository import gtk, gdk, glib
++from repository import gtk, gdk, gio, glib
+ from config import (
+     styles_output, main_scss,
+     scss_variables,
+@@ -7,10 +7,15 @@
+ )
+ from src.variables import Globals
+ from utils.logger import logger
++from pathlib import Path
++import tempfile
+ import typing as t
+ import os
+ 
+ 
++_css_generation = 0
++
++
+ def apply_css() -> None:
+     if hasattr(Globals, "css_provider"):
+         return
+@@ -35,7 +40,6 @@ def apply_css() -> None:
+     if os.path.isfile(styles_output):
+         try:
+             load_css()
+-            return
+         except Exception as e:
+             logger.exception("Error while loading css", exc_info=e)
+     compile_scss(load_css)
+@@ -45,7 +49,7 @@
+     if not hasattr(Globals, "css_provider"):
+         return apply_css()
+ 
+-    def on_compile(pid: int, status: int, user_data: None) -> None:
++    def on_compile() -> None:
+         if __debug__:
+             logger.debug("Reloading css")
+         Globals.css_provider.load_from_path(styles_output)
+@@ -67,27 +71,56 @@
+             f.write(f"${key}: {value};\n")
+ 
+ 
+-def compile_scss(
+-    callback: t.Callable[[int, int, None], None] | None = None
+-) -> None:
+-    import subprocess
+-
++def compile_scss(callback: t.Callable[[], None]) -> None:
++    global _css_generation
++    _css_generation += 1
++    generation = _css_generation
+     if __debug__:
+         logger.debug("Compiling scss")
+-    generate_scss_variables()
++
++    temporary = None
++    try:
++        generate_scss_variables()
++        descriptor, temporary = tempfile.mkstemp(
++            prefix=".style-", suffix=".css", dir=Path(styles_output).parent
++        )
++        os.close(descriptor)
++    except OSError:
++        if temporary is not None:
++            Path(temporary).unlink(missing_ok=True)
++        logger.exception("Unable to prepare the HyprYou stylesheet")
++        return
++
+     command = [
+         'sass',
++        '--no-source-map',
++        '--no-error-css',
+         f'--load-path={color_templates}',
+         f'--load-path={TEMP_DIR}',
+         main_scss,
+-        styles_output
++        temporary
+     ]
+ 
+-    proc = subprocess.Popen(command)
+-    if callable(callback):
+-        glib.child_watch_add(proc.pid, callback, None)
++    def on_done(process: gio.Subprocess, result: gio.AsyncResult, *_args: t.Any) -> None:
++        try:
++            process.wait_check_finish(result)
++            if generation == _css_generation:
++                os.replace(temporary, styles_output)
++                callback()
++        except (glib.Error, OSError):
++            logger.exception("Unable to update the HyprYou stylesheet")
++        finally:
++            Path(temporary).unlink(missing_ok=True)
+ 
++    try:
++        process = gio.Subprocess.new(command, gio.SubprocessFlags.NONE)
++    except glib.Error:
++        Path(temporary).unlink(missing_ok=True)
++        logger.exception("Unable to start Sass")
++        return
++    process.wait_check_async(None, on_done)
+ 
++
+ def toggle_css_class(
+     widget: gtk.Widget,
+     css_class: str,

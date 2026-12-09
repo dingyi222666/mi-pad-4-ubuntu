@@ -1,0 +1,225 @@
+Subject: [PATCH] Reflect Bluetooth adapter availability in the desktop
+
+The Bluetooth service can start before BlueZ exports an adapter. Keep
+the missing-adapter settings state truthful and follow Astal's adapters
+notification so the open page recovers when a controller appears.
+Distinguish a powered-off adapter from an empty or scanning device list.
+
+--- a/hypryou/src/modules/settings/bluetooth.py
++++ b/hypryou/src/modules/settings/bluetooth.py
+@@ -38,20 +38,16 @@
+             "notify::active", self.on_switch_changed
+         )
+-        self.powered_handler = self.bluetooth.connect(
+-            "notify::is-powered", self.on_update
++        self.adapters_handler = self.bluetooth.connect(
++            "notify::adapters", self.on_update
+         )
+         self.discover_handler = self.discover.connect(
+             "clicked", self.on_discover
+         )
+-        self.adapter = self.bluetooth.get_adapter()
+-        self.discovering_handler: int | None = None
+-        if self.adapter:
+-            self.discovering_handler = self.adapter.connect(
+-                "notify::discovering", self.on_discovering
+-            )
++        self.adapter = None
++        self.adapter_handlers = ()
+         self.on_update()
+ 
+     def on_discovering(self, *args: t.Any) -> None:
+-        if self.adapter.get_discovering():
++        if self.adapter and self.adapter.get_discovering():
+             self.discover.set_tooltip_text("Stop scanning")
+             self.discover_icon.set_label("cancel")
+@@ -61,6 +57,6 @@
+ 
+     def on_discover(self, *args: t.Any) -> None:
+-        adapter = self.bluetooth.get_adapter()
+-        if adapter:
++        adapter = self.adapter
++        if adapter and adapter.get_powered():
+             if not adapter.get_discovering():
+                 adapter.start_discovery()
+@@ -69,5 +65,6 @@
+ 
+     def on_click(self) -> None:
+-        self.switch.activate()
++        if self.adapter:
++            self.switch.activate()
+ 
+     def on_secondary_click(self) -> None:
+@@ -75,22 +72,37 @@
+ 
+     def on_update(self, *args: t.Any) -> None:
+-        self.set_sensitive(True)
+-        enabled = self.bluetooth.get_is_powered()
++        adapter = self.bluetooth.get_adapter()
++        if adapter != self.adapter:
++            self.disconnect_adapter()
++            self.adapter = adapter
++            if adapter:
++                self.adapter_handlers = (
++                    adapter.connect("notify::powered", self.on_update),
++                    adapter.connect("notify::discovering", self.on_discovering),
++                )
++        enabled = bool(adapter and adapter.get_powered())
++        self.set_sensitive(adapter is not None)
++        self.discover.set_sensitive(enabled)
+         self.switch.handler_block(self.switch_handler)
+         self.switch.set_active(enabled)
+         self.switch.handler_unblock(self.switch_handler)
++        self.on_discovering()
+ 
+     def on_switch_changed(self, *args: t.Any) -> None:
+-        adapter = self.bluetooth.get_adapter()
+-        if adapter:
+-            adapter.set_powered(self.switch.get_active())
++        if self.adapter:
++            self.adapter.set_powered(self.switch.get_active())
+ 
++    def disconnect_adapter(self) -> None:
++        if self.adapter:
++            for handler in self.adapter_handlers:
++                self.adapter.disconnect(handler)
++        self.adapter_handlers = ()
++
+     def destroy(self) -> None:
+         super().destroy()
+         self.switch.disconnect(self.switch_handler)
+-        self.bluetooth.disconnect(self.powered_handler)
++        self.bluetooth.disconnect(self.adapters_handler)
+         self.discover.disconnect(self.discover_handler)
+-        if self.discovering_handler and self.adapter:
+-            self.adapter.disconnect(self.discovering_handler)
++        self.disconnect_adapter()
+         if self.adapter and self.adapter.get_discovering():
+             try:
+@@ -177,4 +189,6 @@
+         _bluetooth = bluetooth.get_default()
+         adapter = _bluetooth.get_adapter()
++        if adapter is None:
++            return
+         adapter.remove_device(self.device)
+         _bluetooth.notify("devices")
+@@ -216,4 +230,6 @@
+                 _bluetooth = bluetooth.get_default()
+                 adapter = _bluetooth.get_adapter()
++                if adapter is None:
++                    return
+                 adapter.set_pairable(True)
+ 
+@@ -281,5 +297,5 @@
+     def __init__(self) -> None:
+         self.bluetooth = bluetooth.get_default()
+-        self.adapter = self.bluetooth.get_adapter()
++        self.adapter = None
+         super().__init__(
+             css_classes=("bluetooth-list",),
+@@ -288,28 +304,33 @@
+         )
+         self.items: dict[str, BluetoothDevice] = {}
+-        if not self.adapter:
+-            self.append(
+-                gtk.Label(
+-                    label="Bluetooth not available",
+-                    css_classes=("not-available",)
+-                )
+-            )
+-            return
+-
+-        for device in self.bluetooth.get_devices():
+-            row = BluetoothDevice(device)
+-            self.items[device.get_address()] = row
+-            self.append(row)
+-
+-        self.devices_handler = self.bluetooth.connect(
+-            "notify::devices",
+-            self.on_devices
++        self.status = gtk.Label(
++            css_classes=("not-available",),
++            wrap=True,
++            justify=gtk.Justification.CENTER,
++            margin_top=18,
++            margin_bottom=18,
++            margin_start=12,
++            margin_end=12,
+         )
++        self.append(self.status)
++        self.adapter_handlers = ()
++        self.handlers = (
++            self.bluetooth.connect("notify::adapters", self.on_devices),
++            self.bluetooth.connect("notify::devices", self.on_devices),
++        )
++        self.on_devices()
+ 
+     def on_devices(self, *args: t.Any) -> None:
+-        device_map = {
+-            device.get_address(): device
+-            for device in self.bluetooth.get_devices()
+-        }
++        adapter = self.bluetooth.get_adapter()
++        if adapter != self.adapter:
++            self.disconnect_adapter()
++            self.adapter = adapter
++            if adapter:
++                self.adapter_handlers = (
++                    adapter.connect("notify::powered", self.update_status),
++                    adapter.connect("notify::discovering", self.update_status),
++                )
++        devices = self.bluetooth.get_devices() if adapter else ()
++        device_map = {device.get_address(): device for device in devices}
+         current_addresses = set(device_map.keys())
+         previous_addresses = set(self.items.keys())
+@@ -330,8 +351,30 @@
+                 _row.destroy()
+                 self.remove(_row)
++        self.update_status()
+ 
++    def update_status(self, *args: t.Any) -> None:
++        if not self.adapter:
++            message = "Bluetooth not available"
++        elif self.items:
++            message = ""
++        elif not self.adapter.get_powered():
++            message = "Bluetooth is off"
++        elif self.adapter.get_discovering():
++            message = "Scanning for nearby devices…"
++        else:
++            message = "No devices found. Use Scan to find nearby devices."
++        self.status.set_label(message)
++        self.status.set_visible(bool(message))
++
++    def disconnect_adapter(self) -> None:
++        if self.adapter:
++            for handler in self.adapter_handlers:
++                self.adapter.disconnect(handler)
++        self.adapter_handlers = ()
++
+     def destroy(self, *args: t.Any) -> None:
+-        if hasattr(self, "devices_handler"):
+-            self.bluetooth.disconnect(self.devices_handler)
++        self.disconnect_adapter()
++        for handler in self.handlers:
++            self.bluetooth.disconnect(handler)
+         for device in self.items.values():
+             device.destroy()
+--- a/hypryou/src/modules/sidebar/management.py
++++ b/hypryou/src/modules/sidebar/management.py
+@@ -223,7 +223,14 @@
+ 
+     def toggle_bluetooth(self) -> None:
+-        self.bluetooth.toggle()
++        adapter = self.bluetooth.get_adapter()
++        if adapter is not None:
++            adapter.set_powered(not adapter.get_powered())
+ 
+     def on_update(self, *args: t.Any) -> None:
++        if self.bluetooth.get_adapter() is None:
++            self.set_activated(False)
++            self.state.set_label("Unavailable")
++            self.icon.set_label("bluetooth_disabled")
++            return
+         is_connected = self.bluetooth.get_is_connected()
+         is_powered = self.bluetooth.get_is_powered()

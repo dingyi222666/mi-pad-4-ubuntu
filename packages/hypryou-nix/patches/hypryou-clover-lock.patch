@@ -1,0 +1,175 @@
+Subject: [PATCH] Do not lock a Clover desktop without a local password
+
+The factory trial auto-logs into a password-locked local account. The
+HyprYou session lock only accepts a PAM password, regardless of whether
+the account can start a desktop or the administrator can log in by SSH.
+Use one gate for new lock requests and saved-session restore.
+
+--- a/hypryou/src/modules/power.py
++++ b/hypryou/src/modules/power.py
+@@ -2,7 +2,8 @@ from repository import gtk, layer_shell
+ from utils.debounce import sync_debounce
+ from utils.logger import logger
+ from src.services.login1 import get_login_manager
+-from src.services.state import is_locked, close_window
++from src.services.state import request_lock, close_window
++from utils.lock_credentials import LOCK_UNAVAILABLE, has_local_password
+ from src.services.mpris import players
+ from src.services import hyprland
+ import src.services.cliphist as cliphist
+@@ -64,9 +65,15 @@ class PowerMenu(gtk.Box):
+         self.confirmation.append(self.confirm)
+         self.confirmation.append(self.reject)
+         self.pending: t.Callable[[], None] | None = None
++        lock_button = ActionButton("lock", "Lock", self.on_lock)
++        sleep_button = ActionButton("bedtime", "Sleep", self.on_sleep)
++        if not has_local_password():
++            for button in (lock_button, sleep_button):
++                button.set_sensitive(False)
++                button.set_tooltip_text(LOCK_UNAVAILABLE)
+         self.children = (
+-            ActionButton("lock", "Lock", self.on_lock),
+-            ActionButton("bedtime", "Sleep", self.on_sleep),
++            lock_button,
++            sleep_button,
+             ActionButton("logout", "Logout", self.on_logout),
+             ActionButton("restart_alt", "Restart", self.on_restart),
+             ActionButton("mode_off_on", "Shutdown", self.on_shutdown),
+@@ -88,10 +95,11 @@ class PowerMenu(gtk.Box):
+             )
+ 
+     def on_lock(self, *args: t.Any) -> None:
+-        is_locked.value = True
++        request_lock()
+ 
+     def on_sleep(self, *args: t.Any) -> None:
+-        is_locked.value = True
++        if not request_lock():
++            return
+         for player in players.value.values():
+             player.pause()
+         self.login1.suspend()
+--- a/hypryou/src/services/cli.py
++++ b/hypryou/src/services/cli.py
+@@ -4,6 +4,7 @@ import socket
+ from config import HOME, socket_path, TEMP_DIR
+ from utils.colors import generate_by_settings
+ from utils.logger import logger
++from utils.lock_credentials import LOCK_UNAVAILABLE
+ from utils.styles import reload_css
+ from utils.handler import exit_reload
+ from utils.service import AsyncService
+@@ -196,8 +197,7 @@ class CliRequest:
+         return "ok"
+ 
+     def do_lock(self, args: str) -> str:
+-        state.is_locked.value = True
+-        return "ok"
++        return "ok" if state.request_lock() else LOCK_UNAVAILABLE
+ 
+     def do_screenshot(self, _mode: str) -> str:
+         import shutil
+--- a/hypryou/src/services/idle.py
++++ b/hypryou/src/services/idle.py
+@@ -19,7 +19,7 @@ except ImportError:  # pywayland < 0.4.19
+     )
+ from src.services import hyprland
+ from src.services.upower import get_upower, BatteryState
+-from src.services.state import is_locked, is_idle_locked
++from src.services.state import request_lock, is_idle_locked
+ from src.services.login1 import get_login_manager
+ from src.services.mpris import players
+ from config import Settings
+@@ -157,8 +157,7 @@ class ScreenSaver:
+             if __debug__:
+                 logger.debug("Is inhibited!")
+             return
+-        is_idle_locked.value = True
+-        is_locked.value = True
++        request_lock(idle=True)
+ 
+     def on_sleep(self, *args: t.Any) -> None:
+         if __debug__:
+--- a/hypryou/src/services/state.py
++++ b/hypryou/src/services/state.py
+@@ -7,6 +7,7 @@ from utils.styles import reload_css
+ from utils.service import Service
+ from utils.colors import generate_by_settings
+ from utils.logger import logger
++from utils.lock_credentials import LOCK_UNAVAILABLE, has_local_password
+ from repository import gdk, glib, gio, gdk_pixbuf
+ import random
+ import typing as t
+@@ -94,6 +95,17 @@ class OpenedWindowsWatcher(Signals):
+ opened_windows = OpenedWindowsWatcher()
+ 
+ 
++def request_lock(*, idle: bool = False) -> bool:
++    if is_locked.value:
++        return True
++    if not has_local_password():
++        logger.warning(LOCK_UNAVAILABLE)
++        return False
++    is_idle_locked.value = idle
++    is_locked.value = True
++    return True
++
++
+ def open_settings(page: str = "default") -> None:
+     settings_page.value = page
+     settings_page.notify_signal("open")
+@@ -271,7 +283,8 @@ def restore_state() -> None:
+     global restored_on
+     restored_on = time.time()
+ 
+-    is_locked.value = data[pos] == 1
++    if data[pos] == 1:
++        request_lock()
+     pos += 1
+ 
+     page_len = data[pos]
+@@ -354,18 +367,19 @@ def on_lid_closed(is_closed: bool) -> None:
+     if action == "lock":
+         if __debug__:
+             logger.debug("Locking screen")
+-        is_locked.value = True
++        request_lock()
+     elif action == "sleep":
+         if __debug__:
+             logger.debug("Going to sleep")
+-        is_locked.value = True
++        if not request_lock():
++            return
+         for player in players.value.values():
+             player.pause()
+         get_login_manager().suspend()
+     elif action == "dpms":
+         if __debug__:
+             logger.debug("Turning off displays")
+-        is_locked.value = True
++        request_lock()
+         asyncio.create_task(
+             hyprland.client.dpms("off")
+         )
+--- /dev/null
++++ b/hypryou/utils/lock_credentials.py
+@@ -0,0 +1,19 @@
++import os
++import subprocess
++
++
++LOCK_UNAVAILABLE = "Set a local password before locking the desktop."
++
++
++def has_local_password() -> bool:
++    try:
++        result = subprocess.run(
++            ["/usr/bin/passwd", "-S"],
++            capture_output=True, text=True, timeout=1,
++            env={**os.environ, "LC_ALL": "C"},
++        )
++    except (OSError, subprocess.SubprocessError, UnicodeError):
++        return False
++
++    fields = result.stdout.split()
++    return result.returncode == 0 and len(fields) >= 2 and fields[1] == "P"

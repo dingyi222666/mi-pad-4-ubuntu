@@ -1,0 +1,163 @@
+--- a/src/backend.cpp
++++ b/src/backend.cpp
+@@ -87,13 +87,14 @@
+         return guard(ctx, [&](Driver &d) -> VAStatus { __VA_ARGS__ });                             \
+     }
+ static bool supported(const Driver &d, VAProfile p) {
+-    return p == VAProfileH264ConstrainedBaseline || p == VAProfileH264Main ||
+-           p == VAProfileH264High || is_hevc(p) || is_vp9(p) || (is_av1(p) && d.av1);
++    return !d.device.empty() &&
++           (p == VAProfileH264ConstrainedBaseline || p == VAProfileH264Main ||
++            p == VAProfileH264High || is_hevc(p) || is_vp9(p) || (is_av1(p) && d.av1));
+ }
+ static bool encode_supported(const Driver &d, VAProfile p, VAEntrypoint e) {
+     return !d.encoder_device.empty() && e == VAEntrypointEncSlice &&
+            (p == VAProfileH264ConstrainedBaseline || p == VAProfileH264Main ||
+-            p == VAProfileH264High || p == VAProfileHEVCMain);
++            p == VAProfileH264High || (p == VAProfileHEVCMain && !d.device.empty()));
+ }
+ static unsigned encode_attribute(VAConfigAttribType type, VAProfile profile) {
+     (void)profile; // HEVC attributes are only available in libva >= 1.13.
+@@ -268,26 +269,29 @@
+ 
+ API(query_profiles, (VADriverContextP ctx, VAProfile *out, int *count), (void)d;
+     check(out && count, "null profiles", VA_STATUS_ERROR_INVALID_PARAMETER);
+-    out[0] = VAProfileH264ConstrainedBaseline; out[1] = VAProfileH264Main;
+-    out[2] = VAProfileH264High; out[3] = VAProfileHEVCMain; out[4] = VAProfileHEVCMain10;
+-    out[5] = VAProfileVP9Profile0; out[6] = VAProfileVP9Profile2; *count = 7;
+-    if (d.av1) out[(*count)++] = VAProfileAV1Profile0;
++    *count = 0;
++    for (auto profile : {VAProfileH264ConstrainedBaseline, VAProfileH264Main, VAProfileH264High,
++                         VAProfileHEVCMain, VAProfileHEVCMain10, VAProfileVP9Profile0,
++                         VAProfileVP9Profile2, VAProfileAV1Profile0})
++        if (supported(d, profile) || encode_supported(d, profile, VAEntrypointEncSlice))
++            out[(*count)++] = profile;
+     if (vpp_supported(VAProfileNone, VAEntrypointVideoProc)) out[(*count)++] = VAProfileNone;
+     return VA_STATUS_SUCCESS;)
+ API(query_entrypoints, (VADriverContextP ctx, VAProfile profile, VAEntrypoint *out, int *count),
+     (void)d;
+-    check(supported(d, profile) || vpp_supported(profile, VAEntrypointVideoProc),
++    check(supported(d, profile) || vpp_supported(profile, VAEntrypointVideoProc) ||
++              encode_supported(d, profile, VAEntrypointEncSlice),
+           "unsupported profile", VA_STATUS_ERROR_UNSUPPORTED_PROFILE);
+     check(out && count, "null entrypoints", VA_STATUS_ERROR_INVALID_PARAMETER);
+-    out[0] = profile == VAProfileNone ? VAEntrypointVideoProc : VAEntrypointVLD; *count = 1;
++    *count = 0;
++    if (vpp_supported(profile, VAEntrypointVideoProc)) out[(*count)++] = VAEntrypointVideoProc;
++    if (supported(d, profile)) out[(*count)++] = VAEntrypointVLD;
+     if (encode_supported(d, profile, VAEntrypointEncSlice)) out[(*count)++] = VAEntrypointEncSlice;
+     return VA_STATUS_SUCCESS;)
+ API(
+     get_attributes,
+     (VADriverContextP ctx, VAProfile profile, VAEntrypoint entry, VAConfigAttrib *attrs, int count),
+     (void)d;
+-    check(supported(d, profile) || vpp_supported(profile, VAEntrypointVideoProc),
+-          "unsupported profile", VA_STATUS_ERROR_UNSUPPORTED_PROFILE);
+     check((supported(d, profile) && entry == VAEntrypointVLD) || vpp_supported(profile, entry) ||
+               encode_supported(d, profile, entry),
+           "unsupported entrypoint", VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT);
+@@ -327,8 +331,6 @@
+     create_config,
+     (VADriverContextP ctx, VAProfile p, VAEntrypoint e, VAConfigAttrib *attrs, int count,
+      VAConfigID *id),
+-    check(supported(d, p) || vpp_supported(p, VAEntrypointVideoProc), "unsupported profile",
+-          VA_STATUS_ERROR_UNSUPPORTED_PROFILE);
+     check((supported(d, p) && e == VAEntrypointVLD) || vpp_supported(p, e) ||
+               encode_supported(d, p, e),
+           "unsupported entrypoint", VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT);
+@@ -1202,8 +1204,11 @@
+     using namespace irisva;
+     try {
+         auto d = std::make_unique<Driver>();
+-        d->device = find_device(d->av1);
++        bool clover = is_clover_lte();
++        if (!clover)
++            d->device = find_device(d->av1);
+         d->encoder_device = find_encoder_device();
++        check(!clover || !d->encoder_device.empty(), "no Clover Venus encoder found");
+         ctx->version_major = VA_MAJOR_VERSION;
+         ctx->version_minor = VA_MINOR_VERSION;
+         ctx->max_profiles = 9;
+@@ -1213,7 +1218,8 @@
+         ctx->max_image_formats = 5;
+         ctx->max_subpic_formats = 1;
+         ctx->max_display_attributes = 1;
+-        ctx->str_vendor = "Iris V4L2 stateful VA-API backend";
++        ctx->str_vendor = clover ? "Clover Venus V4L2 VA-API encoder" :
++                                   "Iris V4L2 stateful VA-API backend";
+         auto &v = *ctx->vtable;
+         if (ctx->vtable_vpp && vpp_supported(VAProfileNone, VAEntrypointVideoProc)) {
+             auto &vpp = *ctx->vtable_vpp;
+--- a/src/encoder.cpp
++++ b/src/encoder.cpp
+@@ -188,8 +188,20 @@
+ }
+ } // namespace
+ 
++bool is_clover_lte() {
++    if (FILE *compatible = fopen("/sys/firmware/devicetree/base/compatible", "r")) {
++        char board[sizeof("xiaomi,clover-lte")]{};
++        bool match = fread(board, 1, sizeof(board), compatible) == sizeof(board) &&
++                     !memcmp(board, "xiaomi,clover-lte", sizeof(board));
++        fclose(compatible);
++        return match;
++    }
++    return false;
++}
++
+ std::string find_encoder_device() {
+     std::vector<std::string> paths;
++    bool clover = is_clover_lte();
+     if (const char *p = std::getenv("IRIS_VAAPI_ENCODER_DEVICE"))
+         paths.emplace_back(p);
+     else {
+@@ -206,7 +218,8 @@
+         v4l2_capability cap{};
+         bool match = false;
+         if (!call(fd, VIDIOC_QUERYCAP, &cap) &&
+-            !strcmp(reinterpret_cast<char *>(cap.driver), "iris_driver") &&
++            (!strcmp(reinterpret_cast<char *>(cap.driver), "iris_driver") ||
++             (clover && !strcmp(reinterpret_cast<char *>(cap.driver), "qcom-venus"))) &&
+             (cap.device_caps & V4L2_CAP_VIDEO_M2M_MPLANE)) {
+             v4l2_fmtdesc fmt{};
+             fmt.type = CAPTURE;
+@@ -641,7 +654,9 @@
+     // Keyframes follow VA picture requests; prevent autonomous periodic IDRs.
+     e.control(V4L2_CID_MPEG_VIDEO_GOP_SIZE, std::numeric_limits<int>::max());
+     e.control(V4L2_CID_MPEG_VIDEO_HEADER_MODE, V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME);
+-    e.control(V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR, 1);
++    const bool clover = is_clover_lte();
++    if (!clover)
++        e.control(V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR, 1);
+     e.control(V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE, s.rate_control != VA_RC_CQP);
+     if (s.rate_control != VA_RC_CQP) {
+         e.control(V4L2_CID_MPEG_VIDEO_BITRATE_MODE, s.rate_control == VA_RC_CBR
+@@ -654,6 +669,8 @@
+     e.control(s.hevc ? V4L2_CID_MPEG_VIDEO_HEVC_MAX_QP : V4L2_CID_MPEG_VIDEO_H264_MAX_QP, s.max_qp);
+     e.configure_deblocking();
+     for (unsigned type : {CAPTURE, OUTPUT}) {
++        if (clover && type == CAPTURE)
++            continue;
+         v4l2_streamparm parm{};
+         parm.type = type;
+         parm.parm.output.timeperframe.numerator = s.fps_den;
+@@ -667,7 +684,8 @@
+     fmt.fmt.pix_mp.width = width;
+     fmt.fmt.pix_mp.height = height;
+     fmt.fmt.pix_mp.pixelformat = s.hevc ? V4L2_PIX_FMT_HEVC : V4L2_PIX_FMT_H264;
+-    checked(e.fd, VIDIOC_S_FMT, &fmt, "encoder refresh CAPTURE format");
++    if (!clover)
++        checked(e.fd, VIDIOC_S_FMT, &fmt, "encoder refresh CAPTURE format");
+     for (unsigned type : {OUTPUT, CAPTURE}) {
+         v4l2_requestbuffers req{};
+         req.type = type;
+--- a/src/internal.hpp
++++ b/src/internal.hpp
+@@ -234,6 +234,7 @@
+     void refresh();
+ };
+ std::string find_device(bool &av1);
++bool is_clover_lte();
+ std::string find_encoder_device();
+ struct EncodePicture {
+     VAEncPictureParameterBufferH264 params{};

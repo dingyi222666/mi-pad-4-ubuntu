@@ -1,0 +1,80 @@
+--- a/src/backend.cpp
++++ b/src/backend.cpp
+@@ -87,6 +87,9 @@
+         return guard(ctx, [&](Driver &d) -> VAStatus { __VA_ARGS__ });                             \
+     }
+ static bool supported(const Driver &d, VAProfile p) {
++    if (is_clover_lte())
++        return !d.device.empty() && (p == VAProfileH264ConstrainedBaseline ||
++                                    p == VAProfileH264Main || p == VAProfileH264High);
+     return !d.device.empty() &&
+            (p == VAProfileH264ConstrainedBaseline || p == VAProfileH264Main ||
+             p == VAProfileH264High || is_hevc(p) || is_vp9(p) || (is_av1(p) && d.av1));
+@@ -94,7 +97,7 @@
+ static bool encode_supported(const Driver &d, VAProfile p, VAEntrypoint e) {
+     return !d.encoder_device.empty() && e == VAEntrypointEncSlice &&
+            (p == VAProfileH264ConstrainedBaseline || p == VAProfileH264Main ||
+-            p == VAProfileH264High || (p == VAProfileHEVCMain && !d.device.empty()));
++            p == VAProfileH264High || (p == VAProfileHEVCMain && !is_clover_lte()));
+ }
+ static unsigned encode_attribute(VAConfigAttribType type, VAProfile profile) {
+     (void)profile; // HEVC attributes are only available in libva >= 1.13.
+@@ -1205,8 +1208,15 @@
+     try {
+         auto d = std::make_unique<Driver>();
+         bool clover = is_clover_lte();
+-        if (!clover)
++        if (clover) {
++            try {
++                d->device = find_device(d->av1);
++            } catch (const Error &) {
++                d->av1 = false;
++            }
++        } else {
+             d->device = find_device(d->av1);
++        }
+         d->encoder_device = find_encoder_device();
+         check(!clover || !d->encoder_device.empty(), "no Clover Venus encoder found");
+         ctx->version_major = VA_MAJOR_VERSION;
+@@ -1218,7 +1228,7 @@
+         ctx->max_image_formats = 5;
+         ctx->max_subpic_formats = 1;
+         ctx->max_display_attributes = 1;
+-        ctx->str_vendor = clover ? "Clover Venus V4L2 VA-API encoder" :
++        ctx->str_vendor = clover ? "Clover Venus V4L2 VA-API backend" :
+                                    "Iris V4L2 stateful VA-API backend";
+         auto &v = *ctx->vtable;
+         if (ctx->vtable_vpp && vpp_supported(VAProfileNone, VAEntrypointVideoProc)) {
+--- a/src/decoder.cpp
++++ b/src/decoder.cpp
+@@ -62,6 +62,7 @@
+ }
+ std::string find_device(bool &av1) {
+     std::vector<std::string> paths;
++    const bool clover = is_clover_lte();
+     if (const char *p = std::getenv("IRIS_VAAPI_DEVICE"))
+         paths.push_back(p);
+     else {
+@@ -78,7 +79,7 @@
+         v4l2_capability cap{};
+         bool match = false, has_av1 = false;
+         if (!call(fd, VIDIOC_QUERYCAP, &cap) &&
+-            !strcmp(reinterpret_cast<char *>(cap.driver), "iris_driver")) {
++            !strcmp(reinterpret_cast<char *>(cap.driver), clover ? "qcom-venus" : "iris_driver")) {
+             unsigned caps =
+                 cap.capabilities & V4L2_CAP_DEVICE_CAPS ? cap.device_caps : cap.capabilities;
+             if (caps & V4L2_CAP_VIDEO_M2M_MPLANE) {
+@@ -95,11 +96,11 @@
+         }
+         close(fd);
+         if (match) {
+-            av1 = has_av1;
++            av1 = !clover && has_av1;
+             return path;
+         }
+     }
+-    throw Error(VA_STATUS_ERROR_OPERATION_FAILED, "no Iris stateful H264 decoder found");
++    throw Error(VA_STATUS_ERROR_OPERATION_FAILED, "no compatible stateful H264 decoder found");
+ }
+ Decoder::Decoder(const std::string &device, unsigned width, unsigned height, unsigned surfaces,
+                  VAProfile profile, unsigned rt_format, int render_fd)

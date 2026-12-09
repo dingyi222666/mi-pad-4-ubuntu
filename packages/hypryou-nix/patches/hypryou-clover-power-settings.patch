@@ -1,0 +1,131 @@
+--- a/hypryou/src/modules/settings/power.py
++++ b/hypryou/src/modules/settings/power.py
+@@ -1,10 +1,13 @@
+ from os import X_OK, access
++from pathlib import Path
+ from repository import gtk
+ from src.modules.settings.base import SettingsDropdownRow, DropdownItem
+ from src.modules.settings.base import SettingsBoolRow, SettingsTextRow
+ from src.services.notifications import CLOVER_LED_ACTION, CLOVER_NOTIFICATION_LED
+ from src.modules.settings.base import Category
+ from src.modules.settings.base import Hint
++from src.services.hyprland_config import is_clover
++from utils.lock_credentials import has_local_password
+ 
+ 
+ class PowerPage(gtk.ScrolledWindow):
+@@ -27,7 +30,39 @@
+                    "Flash the status light when it is not indicating charging",
+                    CLOVER_NOTIFICATION_LED,
+                )) if access(CLOVER_LED_ACTION, X_OK) else ()),
++            *(self.tablet_rows() if is_clover() else self.laptop_rows()),
++        )
++        for child in self.box_children:
++            self.box.append(child)
+ 
++    def tablet_rows(self) -> list[gtk.Widget]:
++        can_lock = has_local_password()
++        experimental_sleep = Path("/etc/clover/allow-idle-suspend").is_file()
++        rows = []
++
++        def timer(label: str, description: str, key: str) -> SettingsTextRow:
++            return SettingsTextRow(
++                label, description, key,
++                test_text=str.isdecimal, transform2_fn=int, max_length=4,
++            )
++
++        for title, source in (("Plugged in", "ac"), ("On battery", "battery")):
++            rows.extend((
++                Category(title),
++                timer("Turn off display", "Seconds of inactivity; 0 = never", f"idle.{source}.dpms"),
++            ))
++            if can_lock:
++                rows.append(timer("Lock screen", "Seconds of inactivity; 0 = never", f"idle.{source}.lock"))
++            if experimental_sleep:
++                rows.append(timer("Suspend (experimental)", "Extra seconds after idle timers; 0 = never", f"idle.{source}.sleep"))
++
++        rows.append(Hint("Turning off the display leaves apps and SSH running. Press the power button to wake it."))
++        if not can_lock:
++            rows.append(Hint("Set a local password to enable screen locking."))
++        return rows
++
++    def laptop_rows(self) -> tuple[gtk.Widget, ...]:
++        return (
+             Category("Laptop lid"),
+             SettingsDropdownRow(
+                 "Laptop lid action",
+@@ -97,9 +132,7 @@
+                 "Example: Sleep = Lock + Screen off + Sleep"
+             )
+         )
+-        for child in self.box_children:
+-            self.box.append(child)
+ 
+     def destroy(self) -> None:
+         for child in self.box_children:
+             child.destroy()
+--- a/hypryou/src/services/idle.py
++++ b/hypryou/src/services/idle.py
+@@ -21,6 +21,8 @@
+ from src.services.upower import get_upower, BatteryState
+ from src.services.state import request_lock, is_idle_locked
+ from src.services.login1 import get_login_manager
++from src.services.hyprland_config import is_clover
++from utils.lock_credentials import has_local_password
+ from config import Settings
+ 
+ if t.TYPE_CHECKING:
+@@ -57,9 +59,8 @@
+         self.notifications: list["Notification"] = []
+         self.notifier_set = False
+ 
+-    def on_settings_changed(self, key: str, value: str) -> None:
+-        if key in SETTINGS_KEYS:
+-            self.update_notifications()
++    def on_settings_changed(self, _value: int) -> None:
++        self.update_notifications()
+ 
+     def on_event(self, *args: t.Any) -> bool:
+         self.display.dispatch()
+@@ -102,7 +103,9 @@
+         get_upower().watch(
+             "changed", self.update_on_battery
+         )
+-        Settings()._signals.watch("changed", self.on_settings_changed)
++        settings = Settings()
++        for key in SETTINGS_KEYS:
++            settings.watch(key, self.on_settings_changed, init_call=False)
+ 
+     def create_idle_notification(
+         self,
+@@ -193,6 +196,14 @@
+         lock_timeout = view.get("lock")
+         dpms_timeout = view.get("dpms")
+         sleep_timeout = view.get("sleep")
++        if is_clover():
++            if lock_timeout > 0 and not has_local_password():
++                lock_timeout = 0
++            display_delay = dpms_timeout
++            sleep_delay = max(lock_timeout, dpms_timeout) + sleep_timeout
++        else:
++            display_delay = lock_timeout + dpms_timeout
++            sleep_delay = display_delay + sleep_timeout
+ 
+         if __debug__:
+             logger.debug("Lock timeout: %d", lock_timeout)
+@@ -205,12 +216,13 @@
+             )
+         if dpms_timeout > 0:
+             self.create_idle_notification(
+-                lock_timeout + dpms_timeout,
++                display_delay,
+                 self.dpms_off
+             )
+         if sleep_timeout > 0:
+             self.create_idle_notification(
+-                lock_timeout + dpms_timeout + sleep_timeout,
++                sleep_delay,
+                 self.on_sleep
+             )
++        self.display.flush()
+ 

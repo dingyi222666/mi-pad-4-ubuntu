@@ -1,0 +1,104 @@
+--- a/hypryou/src/services/idle.py
++++ b/hypryou/src/services/idle.py
+@@ -22,5 +22,4 @@
+ from src.services.upower import get_upower, BatteryState
+ from src.services.state import request_lock, is_idle_locked
+ from src.services.login1 import get_login_manager
+-from src.services.mpris import players
+ from config import Settings
+@@ -106,8 +105,7 @@
+     def create_idle_notification(
+         self,
+         timeout: int,
+-        on_idle: t.Callable[["Notification"], None],
+-        on_resume: t.Callable[["Notification"], None] | None = None
++        on_idle: t.Callable[["Notification"], None]
+     ) -> None:
+         if timeout == 0:
+             return
+@@ -122,8 +120,6 @@
+         )
+         self.notifications.append(notification)
+         notification.dispatcher["idled"] = on_idle
+-        if on_resume is not None:
+-            notification.dispatcher["resumed"] = on_resume
+ 
+     @property
+     def is_inhibited(self) -> bool:
+@@ -142,12 +138,5 @@
+         asyncio.create_task(hyprland.client.dpms("off"))
+ 
+-    def dpms_on(self, *args: t.Any) -> None:
+-        if __debug__:
+-            logger.debug(
+-                "Idle: Turning on screen"
+-            )
+-        asyncio.create_task(hyprland.client.dpms("on"))
+-
+     def on_lock(self, *args: t.Any) -> None:
+         if __debug__:
+             logger.debug(
+@@ -160,16 +149,24 @@
+         request_lock(idle=True)
+ 
++    async def suspend_if_safe(self) -> None:
++        try:
++            process = await asyncio.create_subprocess_exec(
++                "/usr/bin/sudo", "-n", "/usr/bin/systemctl", "--check-inhibitors=yes", "suspend"
++            )
++            if await process.wait() != 0:
++                logger.warning("Clover idle suspend request failed")
++        except OSError as error:
++            logger.warning("Could not request Clover idle suspend: %s", error)
++
+     def on_sleep(self, *args: t.Any) -> None:
+         if __debug__:
+             logger.debug(
+                 "Idle: Sleep"
+             )
+         login1 = get_login_manager()
+         if login1.can_sleep() and not self.is_inhibited:
+-            for player in players.value.values():
+-                player.pause()
+-            login1.suspend()
++            asyncio.create_task(self.suspend_if_safe())
+         elif __debug__:
+             logger.debug("Is inhibited!")
+ 
+     def update_on_battery(self, *args: t.Any) -> None:
+@@ -181,17 +178,8 @@
+     def update_notifications(self) -> None:
+         if self.notifications:
+             for notification in self.notifications:
+-                try:
+-                    resumed_cb = notification.dispatcher["resumed"]
+-                    if resumed_cb:
+-                        if __debug__:
+-                            logger.debug(
+-                                "Calling on_resumed manually before destroy"
+-                            )
+-                        resumed_cb(notification)
+-                finally:
+-                    notification.destroy()
++                notification.destroy()
+             self.notifications.clear()
+ 
+         settings = Settings()
+         upower = get_upower()
+@@ -218,14 +206,12 @@
+         if dpms_timeout > 0:
+             self.create_idle_notification(
+                 lock_timeout + dpms_timeout,
+-                self.dpms_off,
+-                self.dpms_on
++                self.dpms_off
+             )
+         if sleep_timeout > 0:
+             self.create_idle_notification(
+                 lock_timeout + dpms_timeout + sleep_timeout,
+-                self.on_sleep,
+-                self.dpms_on
++                self.on_sleep
+             )
+ 
+     def global_handler(

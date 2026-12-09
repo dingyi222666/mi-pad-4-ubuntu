@@ -1,0 +1,158 @@
+diff --git a/hypryou/src/services/network.py b/hypryou/src/services/network.py
+--- a/hypryou/src/services/network.py
++++ b/hypryou/src/services/network.py
+@@ -299,34 +299,35 @@ class AccessPoint(Signals):
+         if __debug__:
+             logger.debug("Trying to connect to %s", self.ssid)
+ 
+-        connection = nm.SimpleConnection()
+-
+-        s_con = nm.SettingConnection(
+-            id=self.ssid,
+-            type="802-11-wireless",
+-            uuid=nm.utils_uuid_generate()
+-        )
+-        connection.add_setting(s_con)
+-
+-        s_wifi = nm.SettingWireless(
+-            ssid=glib.Bytes.new(self.ssid.encode()),
+-            mode="infrastructure"
+-        )
+-        connection.add_setting(s_wifi)
+-
+-        s_ip4 = nm.SettingIP4Config(
+-            method="auto"
+-        )
+-        connection.add_setting(s_ip4)
++        ssid = self.ap.get_ssid()
++        if ssid is None:
++            return
++        settings = {
++            "connection": {
++                "id": glib.Variant("s", self.ssid),
++                "type": glib.Variant("s", "802-11-wireless"),
++                "permissions": glib.Variant("as", [f"user:{glib.get_user_name()}:"]),
++            },
++            "802-11-wireless": {
++                "ssid": glib.Variant("ay", ssid.get_data()),
++                "mode": glib.Variant("s", "infrastructure"),
++            },
++        }
+ 
+-        self.client.add_and_activate_connection2(
+-            connection,
+-            self.device,
+-            self.ap.get_path(),
+-            glib.Variant("a{sv}", ()),
+-            None,
+-            None,
+-            None
++        def finish(bus: gio.DBusConnection, result: gio.AsyncResult) -> None:
++            try:
++                bus.call_finish(result)
++            except glib.Error as error:
++                logger.warning("Could not start Wi-Fi activation: %s", error)
++
++        system_bus.call(
++            "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager",
++            "org.freedesktop.NetworkManager", "AddAndActivateConnection2",
++            glib.Variant("(a{sa{sv}}ooa{sv})", (
++                settings, nm.Object.get_path(self.device), self.ap.get_path(),
++                {"persist": glib.Variant("s", "disk")},
++            )),
++            None, gio.DBusCallFlags.NONE, -1, None, finish,
+         )
+ 
+     def dispose(self) -> None:
+@@ -617,6 +618,10 @@
+ 
+             self.client.connect(
+                 "notify::state",
++                lambda *_: self.notify("state")
++            )
++            self.client.connect(
++                "notify::wireless-enabled",
+                 lambda *_: self.notify("state")
+             )
+             self.client.connect(
+@@ -636,22 +641,23 @@
+         if ac is None:
+             ac = self.client.get_activating_connection()
+ 
+-        if ac is None:
+-            pass
+-        elif ac.get_connection_type() == "802-11-wireless":
++        connection_type = ac.get_connection_type() if ac else None
++        if connection_type == "802-11-wireless":
+             self.primary = Primary.WIFI
+-        elif ac.get_connection_type() == "802-3-ethernet":
++        elif connection_type == "802-3-ethernet":
+             self.primary = Primary.ETHERNET
++        else:
++            self.primary = Primary.UNKNOWN
+ 
+         if self.primary != old_primary:
+             self.notify("primary-changed")
+             self.update_icon()
+ 
+     def update_icon(self) -> None:
+-        if self.primary == Primary.WIFI and self.wifi:
+-            self.icon.value = self.wifi.icon
+-        elif self.primary == Primary.ETHERNET:
++        if self.primary == Primary.ETHERNET:
+             self.icon.value = "cable"
++        elif self.wifi:
++            self.icon.value = self.wifi.icon
+         else:
+             self.icon.value = "signal_wifi_statusbar_not_connected"
+ 
+--- a/hypryou/src/modules/settings/network.py
++++ b/hypryou/src/modules/settings/network.py
+@@ -248,14 +248,11 @@
+     def on_active(self, *args: t.Any) -> None:
+         active_ap = self.wifi.active_access_point
+         ssid = active_ap.ssid if active_ap else None
+-        if not ssid:
+-            return
+-
+         if self._last_active_ap and ssid != self._last_active_ap[0]:
+             self._last_active_ap[1].set_is_active(False)
+             self._last_active_ap = None
+ 
+-        if not self._last_active_ap and active_ap:
++        if not self._last_active_ap and active_ap and ssid:
+             if ssid not in self.items.keys():
+                 row = AccessPointRow(active_ap)
+                 self.items[ssid] = row
+--- a/hypryou/src/modules/sidebar/management.py
++++ b/hypryou/src/modules/sidebar/management.py
+@@ -174,14 +174,17 @@
+ 
+     def toggle_wifi(self) -> None:
+         network = get_network()
+-        if network.primary == Primary.WIFI and network.wifi:
++        if network.primary != Primary.ETHERNET and network.wifi:
+             if not network.wifi.enabled:
+                 self.state.set_label("Connecting")
+             network.wifi.enabled = not network.wifi.enabled
+ 
+     def on_update(self) -> None:
+         network = get_network()
+-        if network.primary == Primary.WIFI and network.wifi:
++        if network.primary == Primary.ETHERNET:
++            self.state.set_label("Ethernet")
++            self.set_activated(True)
++        elif network.wifi:
+             wifi = network.wifi
+             if wifi.enabled:
+                 self.set_activated(True)
+@@ -193,9 +196,6 @@
+             else:
+                 self.set_activated(False)
+                 self.state.set_label("Off")
+-        elif network.primary == Primary.ETHERNET:
+-            self.state.set_label("Ethernet")
+-            self.set_activated(True)
+         else:
+             self.state.set_label("Unavailable")
+             self.set_activated(False)

@@ -1,0 +1,235 @@
+diff --git a/hypryou/src/modules/settings/monitors.py b/hypryou/src/modules/settings/monitors.py
+--- a/hypryou/src/modules/settings/monitors.py
++++ b/hypryou/src/modules/settings/monitors.py
+@@ -615,8 +615,7 @@
+     def update_transform(self, monitor: MonitorDict) -> None:
+-        transform = (
+-            self.get_setting("transform", monitor)
+-            or monitor["transform"]
+-        )
+-        self.transform.set_current(transform)
++        transform = self.get_setting("transform", monitor)
++        if transform is None:
++            transform = str(monitor["transform"])
++        self.transform.set_current(transform)
+ 
+     def update_color_management(self, monitor: MonitorDict) -> None:
+diff --git a/hypryou/config.py b/hypryou/config.py
+--- a/hypryou/config.py
++++ b/hypryou/config.py
+@@ -179,6 +179,7 @@
+     "hyprsunset.value": False,
+     "hyprsunset.remember": True,
+ 
++    "clover.auto_rotate": False,
+     "lid_action": "dpms",
+     "monitors": [],
+     "keybinds_overrides": [],
+diff --git a/hypryou/src/services/hyprland_config.py b/hypryou/src/services/hyprland_config.py
+--- a/hypryou/src/services/hyprland_config.py
++++ b/hypryou/src/services/hyprland_config.py
+@@ -1,4 +1,7 @@
+ import asyncio
++from pathlib import Path
++from repository import gio, glib
++from utils.logger import logger
+ from utils.debounce import sync_debounce
+ from utils.service import Service
+ from utils.ref import unpack_reactive, Ref
+@@ -11,6 +14,19 @@
+ import os
+ import typing as t
+ 
++CLOVER_AUTO_ROTATE = "clover.auto_rotate"
++CLOVER_TRANSFORMS = {"normal": 0, "left-up": 1, "bottom-up": 2, "right-up": 3}
++clover_transform: int | None = None
++
++
++def is_clover() -> bool:
++    try:
++        model = Path("/sys/firmware/devicetree/base/compatible").read_bytes().split(b"\0", 1)[0]
++    except OSError:
++        return False
++    return model in (b"xiaomi,clover", b"xiaomi,clover-lte")
++
++
+ generated_config = os.path.join(config_dir, "hyprland_generated.lua")
+ keybind_overrides = Ref[dict[str, KeyBindOverride]](
+     {}, name="keybind_overrides",
+@@ -202,10 +218,14 @@
+ def generate_monitors() -> str:
+     output = '\n'
+     monitors: list[dict[str, str]] = Settings().get("monitors")
++    internal_configured = False
+     if len(monitors) != 0:
+         for monitor in monitors:
+             if not isinstance(monitor, dict):
+                 continue
++            if clover_transform is not None and monitor.get("output") == "DSI-1":
++                monitor = {**monitor, "transform": str(clover_transform)}
++                internal_configured = True
+ 
+             output += "hl.monitor({\n"
+             for key, value in monitor.items():
+@@ -226,6 +246,12 @@
+                     value = float(value)
+                 output += f"    {key} = {serialize_value(value)},\n"
+             output += "})\n"
++    if clover_transform is not None:
++        if not internal_configured:
++            output += ('hl.monitor({ output = "DSI-1", mode = "preferred", position = "auto", '
++                       f'scale = 2, transform = {clover_transform} }})\n')
++        output += ('hl.device({ name = "clover-touch-mouse", '
++                   f'rotation = {90 * clover_transform} }})\n')
+     return output
+ 
+ 
+@@ -662,7 +688,90 @@
+ 
+ 
++class CloverSensorClaim:
++    name = "net.hadess.SensorProxy"
++    path = "/net/hadess/SensorProxy"
++
++    def __init__(self, setting: str, sensor: str, changed: t.Callable[[gio.DBusProxy], None]) -> None:
++        self.setting = setting
++        self.sensor = sensor
++        self.changed = changed
++        self.proxy: gio.DBusProxy | None = None
++        self.claimed_owner: str | None = None
++        self.pending = False
++
++    def start(self) -> None:
++        Settings().watch(self.setting, self.reconcile, False)
++        gio.DBusProxy.new_for_bus(
++            gio.BusType.SYSTEM, gio.DBusProxyFlags.DO_NOT_AUTO_START, None,
++            self.name, self.path, self.name, None, self.on_proxy, None
++        )
++
++    def on_proxy(self, source, result, *_: t.Any) -> None:
++        try:
++            self.proxy = gio.DBusProxy.new_for_bus_finish(result)
++        except glib.Error as error:
++            logger.warning("Could not connect to SensorProxy: %s", error)
++            return
++        self.proxy.connect("notify::g-name-owner", self.reconcile)
++        self.proxy.connect("g-properties-changed", self.on_properties)
++        self.reconcile()
++
++    def reconcile(self, *_: t.Any) -> None:
++        if self.proxy is None or self.pending:
++            return
++        owner = self.proxy.get_name_owner()
++        if owner != self.claimed_owner:
++            self.claimed_owner = None
++        if owner is None:
++            return
++        wanted = Settings().get(self.setting) is True
++        if wanted == (self.claimed_owner == owner):
++            if wanted:
++                self.on_properties()
++            return
++        method = ("Claim" if wanted else "Release") + self.sensor
++        self.pending = True
++
++        def complete(proxy, result, *_: t.Any) -> None:
++            self.pending = False
++            try:
++                proxy.call_finish(result)
++            except glib.Error as error:
++                logger.warning("SensorProxy %s failed: %s", method, error)
++                if proxy.get_name_owner() != owner:
++                    self.reconcile()
++                return
++            self.claimed_owner = owner if wanted and proxy.get_name_owner() == owner else None
++            self.reconcile()
++
++        self.proxy.call(method, None, gio.DBusCallFlags.NO_AUTO_START, 2000, None, complete, None)
++
++    def current_proxy(self) -> gio.DBusProxy | None:
++        if (self.proxy is not None and self.claimed_owner is not None
++                and self.claimed_owner == self.proxy.get_name_owner()
++                and Settings().get(self.setting) is True):
++            return self.proxy
++        return None
++
++    def on_properties(self, *_: t.Any) -> None:
++        proxy = self.current_proxy()
++        if proxy is not None:
++            self.changed(proxy)
++
++
++def apply_clover_orientation(proxy: gio.DBusProxy) -> None:
++    global clover_transform
++    reading = proxy.get_cached_property("AccelerometerOrientation")
++    transform = CLOVER_TRANSFORMS.get(reading.unpack()) if reading is not None else None
++    if transform is not None and transform != clover_transform:
++        clover_transform = transform
++        generate_config("if_changed")
++
++
+ class HyprlandConfigService(Service):
+     def __init__(self) -> None:
+-        pass
++        self.rotation = CloverSensorClaim(
++            CLOVER_AUTO_ROTATE, "Accelerometer", apply_clover_orientation
++        ) if is_clover() else None
+ 
+     def app_init(self) -> None:
+@@ -681,4 +790,6 @@
+             await hyprland.client.raw("reload")
+ 
+     def start(self) -> None:
+         asyncio.create_task(self.check_errors())
++        if self.rotation is not None:
++            self.rotation.start()
+diff --git a/hypryou/src/modules/sidebar/actions.py b/hypryou/src/modules/sidebar/actions.py
+--- a/hypryou/src/modules/sidebar/actions.py
++++ b/hypryou/src/modules/sidebar/actions.py
+@@ -1,7 +1,9 @@
+ from repository import gtk, glib
+ from utils.ref import Ref
++from config import Settings
+ import typing as t
+ from src.services.state import close_window, open_window, open_settings
++from src.services.hyprland_config import CLOVER_AUTO_ROTATE, is_clover
+ from src import widget
+ 
+ 
+@@ -50,6 +52,27 @@
+         self.icon.destroy()
+ 
+ 
++class RotationButton(ActionButton):
++    __gtype_name__ = "SidebarRotationButton"
++
++    def __init__(self) -> None:
++        self.rotation_icon = Ref("screen_lock_rotation", name="clover-auto-rotate-icon")
++        super().__init__(self.rotation_icon, self.toggle_rotation)
++        self.set_name("clover-auto-rotate")
++        self.watcher = Settings().watch(CLOVER_AUTO_ROTATE, self.update_rotation)
++
++    def toggle_rotation(self, *_: t.Any) -> None:
++        Settings().toggle(CLOVER_AUTO_ROTATE)
++
++    def update_rotation(self, enabled: bool) -> None:
++        self.rotation_icon.value = "screen_rotation" if enabled else "screen_lock_rotation"
++        self.set_tooltip_text("Auto-rotate: on" if enabled else "Auto-rotate: locked")
++
++    def destroy(self) -> None:
++        Settings().unwatch(self.watcher)
++        super().destroy()
++
++
+ class Actions(gtk.Box):
+     __gtype_name__ = "SidebarActionsBox"
+ 
+@@ -72,6 +95,8 @@
+             self.power,
+             self.settings
+         )
++        if is_clover():
++            self.children += (RotationButton(),)
+         for child in self.children:
+             self.append(child)
+ 

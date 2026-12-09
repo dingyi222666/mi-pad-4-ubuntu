@@ -1,0 +1,251 @@
+diff --git a/hypryou-assets/hyprland/keybindings.lua b/hypryou-assets/hyprland/keybindings.lua
+--- a/hypryou-assets/hyprland/keybindings.lua
++++ b/hypryou-assets/hyprland/keybindings.lua
+@@ -12,27 +12,40 @@
+ 
+ hl.bind(
+     "XF86MonBrightnessUp",
+-    hl.dsp.exec_cmd("brightnessctl -q s +10%")
++    hl.dsp.exec_cmd("clover-desktop-control brighter")
+ )
+ 
+ hl.bind(
+     "XF86MonBrightnessDown",
+-    hl.dsp.exec_cmd("brightnessctl -q s 10%-")
++    hl.dsp.exec_cmd("clover-desktop-control dimmer")
+ )
+ 
+ hl.bind(
+     "XF86AudioRaiseVolume",
+-    hl.dsp.exec_cmd("pactl set-sink-volume @DEFAULT_SINK@ +5%")
++    hl.dsp.exec_cmd("wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+")
+ )
+ 
+ hl.bind(
+     "XF86AudioLowerVolume",
+-    hl.dsp.exec_cmd("pactl set-sink-volume @DEFAULT_SINK@ -5%")
++    hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-")
+ )
+ 
+ hl.bind(
+     "XF86AudioMute",
+     hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle")
++ )
++
++hl.bind(
++    "XF86Display",
++    hl.dsp.dpms({ action = "toggle", monitor = "DSI-1" })
++ )
++
++hl.bind(
++    "XF86PowerOff",
++    function ()
++        hl.dispatch(hl.dsp.dpms({ action = "on" }))
++        hl.exec_cmd("hypryouctl open_window power_menu")
++    end
+ )
+ 
+ hl.bind(
+@@ -39,3 +52,3 @@
+     "XF86AudioMicMute",
+-    hl.dsp.exec_cmd("pactl set-source-mute @DEFAULT_SOURCE@ toggle")
++    hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle")
+ )
+diff --git a/hypryou/config.py b/hypryou/config.py
+--- a/hypryou/config.py
++++ b/hypryou/config.py
+@@ -80,7 +80,7 @@ default_settings: dict[str, t.Any] = {
+     "icons.dark": "Tela-circle-nord-dark",
+     "icons.light": "Tela-circle-nord-light",
+ 
+-    "blur.enabled": True,
++    "blur.enabled": False,
+     "blur.xray": True,
+     "blur.size": 4,
+     "blur.passes": 3,
+@@ -91,7 +91,7 @@ default_settings: dict[str, t.Any] = {
+ 
+     "shadow.enabled": True,
+     "shadow.range": 10,
+-    "shadow.render_power": 5,
++    "shadow.render_power": 4,
+     "shadow.color": "3f000000",
+     "shadow.offset_x": 0,
+     "shadow.offset_y": 2,
+@@ -114,9 +114,9 @@ default_settings: dict[str, t.Any] = {
+-    "idle.ac.lock": 300,
+-    "idle.ac.dpms": 60,
++    "idle.ac.lock": 0,
++    "idle.ac.dpms": 180,
+     "idle.ac.sleep": 0,
+-    "idle.battery.lock": 60,
+-    "idle.battery.dpms": 60,
+-    "idle.battery.sleep": 60,
++    "idle.battery.lock": 0,
++    "idle.battery.dpms": 180,
++    "idle.battery.sleep": 0,
+ 
+     # Input
+     "input.enabled": True,
+diff --git a/hypryou/src/services/hyprland.py b/hypryou/src/services/hyprland.py
+--- a/hypryou/src/services/hyprland.py
++++ b/hypryou/src/services/hyprland.py
+@@ -551,7 +551,7 @@
+     async def dispatch(self, subcommand: str) -> str:
+         return await self.raw(f"dispatch hl.dsp.{subcommand}")
+ 
+     async def dpms(self, value: t.Literal["toggle", "on", "off"]) -> str:
+-        return await self.dispatch(f"dpms({{action = {value}}})")
++        return await self.dispatch(f'dpms({{action = "{value}"}})')
+ 
+     async def exec(self, to_exec: str) -> str:
+diff --git a/hypryou/src/services/hyprland_config.py b/hypryou/src/services/hyprland_config.py
+--- a/hypryou/src/services/hyprland_config.py
++++ b/hypryou/src/services/hyprland_config.py
+@@ -380,7 +380,7 @@ def generate_shadow() -> None:
+     )
+     set_key(shadow_category, "enabled", settings.get("enabled"))
+     set_key(shadow_category, "range", settings.get("range"))
+-    set_key(shadow_category, "render_power", settings.get("render_power"))
++    set_key(shadow_category, "render_power", max(1, min(4, settings.get("render_power"))))
+     set_key(shadow_category, "color", f"0x{settings.get("color")}")
+     set_key(
+         shadow_category, "offset",
+diff --git a/hypryou/src/modules/power.py b/hypryou/src/modules/power.py
+--- a/hypryou/src/modules/power.py
++++ b/hypryou/src/modules/power.py
+@@ -53,22 +53,35 @@ class PowerMenu(gtk.Box):
+             orientation=gtk.Orientation.VERTICAL
+         )
+         self.login1 = get_login_manager()
++        self.actions = gtk.Box(orientation=gtk.Orientation.VERTICAL)
++        self.confirmation = gtk.Box(orientation=gtk.Orientation.VERTICAL, visible=False)
++        self.append(self.actions)
++        self.append(self.confirmation)
++        self.prompt = gtk.Label(wrap=True)
++        self.confirmation.append(self.prompt)
++        self.confirm = ActionButton("check", "Confirm", self.on_confirm)
++        self.reject = ActionButton("close", "Cancel", self.on_reject)
++        self.confirmation.append(self.confirm)
++        self.confirmation.append(self.reject)
++        self.pending: t.Callable[[], None] | None = None
+         self.children = (
+             ActionButton("lock", "Lock", self.on_lock),
+             ActionButton("bedtime", "Sleep", self.on_sleep),
+             ActionButton("logout", "Logout", self.on_logout),
+             ActionButton("restart_alt", "Restart", self.on_restart),
+             ActionButton("mode_off_on", "Shutdown", self.on_shutdown),
++            ActionButton("restart_alt", "Fastboot", self.on_fastboot),
++            ActionButton("restart_alt", "Recovery", self.on_recovery),
+         )
+         for child in self.children:
+-            self.append(child)
++            self.actions.append(child)
+ 
+         self.cancel_button: ActionButton | None = None
+         if Settings().get("power_menu_cancel_button"):
+             self.cancel_button = ActionButton(
+                 "close", "Cancel", self.on_cancel
+             )
+-            self.append(self.cancel_button)
++            self.actions.append(self.cancel_button)
+         if __debug__:
+             weakref.finalize(
+                 self, lambda: logger.debug("PowerMenu finalized")
+@@ -91,21 +104,61 @@ class PowerMenu(gtk.Box):
+         )
+ 
+     def on_restart(self, *args: t.Any) -> None:
+-        self.login1.reboot()
++        self.ask("Restart the tablet?", self.login1.reboot)
+ 
+     def on_shutdown(self, *args: t.Any) -> None:
+-        self.login1.power_off()
++        self.ask("Shut down the tablet?", self.login1.power_off)
++
++    def on_fastboot(self, *args: t.Any) -> None:
++        self.ask("Restart into Fastboot?", lambda: self.reboot_mode("bootloader"))
++
++    def on_recovery(self, *args: t.Any) -> None:
++        self.ask("Restart into Recovery?", lambda: self.reboot_mode("recovery"))
++
++    def ask(self, prompt: str, action: t.Callable[[], None]) -> None:
++        self.pending = action
++        self.prompt.set_label(prompt)
++        self.confirm.set_sensitive(True)
++        self.actions.set_visible(False)
++        self.confirmation.set_visible(True)
++
++    def on_reject(self, *args: t.Any) -> None:
++        self.pending = None
++        self.confirmation.set_visible(False)
++        self.actions.set_visible(True)
++
++    def on_confirm(self, *args: t.Any) -> None:
++        action, self.pending = self.pending, None
++        self.confirm.set_sensitive(False)
++        if action is not None:
++            action()
++
++    def reboot_mode(self, mode: str) -> None:
++        asyncio.create_task(self._reboot_mode(mode))
++
++    async def _reboot_mode(self, mode: str) -> None:
++        try:
++            process = await asyncio.create_subprocess_exec(
++                "/usr/bin/sudo", "-n", "/usr/bin/systemctl", "reboot", mode
++            )
++            if await process.wait() == 0:
++                return
++        except OSError as error:
++            logger.warning("Could not request %s: %s", mode, error)
++        self.prompt.set_label("Restart request refused or unavailable.")
+ 
+     def on_cancel(self, *args: t.Any) -> None:
+         close_window("power_menu")
+ 
+     def destroy(self) -> None:
++        self.confirm.destroy()
++        self.reject.destroy()
+         for child in self.children:
+             child.destroy()
+-            self.remove(child)
++            self.actions.remove(child)
+         if self.cancel_button:
+             self.cancel_button.destroy()
+-            self.remove(self.cancel_button)
++            self.actions.remove(self.cancel_button)
+ 
+ 
+ class PowerMenuWindow(widget.LayerWindow):
+diff --git a/hypryou-assets/scss/_misc.scss b/hypryou-assets/scss/_misc.scss
+--- a/hypryou-assets/scss/_misc.scss
++++ b/hypryou-assets/scss/_misc.scss
+@@ -15,8 +15,9 @@ window {
+ 
+ button,
+ box {
+     background-color: transparent;
++    background-image: none;
+     padding: 0;
+     margin: 0;
+ }
+ 
+diff --git a/hypryou-assets/hyprland/main.lua b/hypryou-assets/hyprland/main.lua
+--- a/hypryou-assets/hyprland/main.lua
++++ b/hypryou-assets/hyprland/main.lua
+@@ -20,6 +20,7 @@ end
+ end
+ 
+ hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
++dofile("/usr/share/hypryou/configs/hyprland/clover-monitor.lua")
+ 
+ dofileOrCreate(os.getenv("HOME") .. "/.cache/hypryou/colors/colors-hyprland.lua")
+ 
+diff --git a/hypryou-assets/hyprland/clover-monitor.lua b/hypryou-assets/hyprland/clover-monitor.lua
+new file mode 100644
+--- /dev/null
++++ b/hypryou-assets/hyprland/clover-monitor.lua
+@@ -0,0 +1,2 @@
++hl.monitor({ output = "DSI-1", mode = "preferred", position = "auto", scale = 2, transform = 1 })
++hl.config({ misc = { key_press_enables_dpms = false } })

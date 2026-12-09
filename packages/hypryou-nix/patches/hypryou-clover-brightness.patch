@@ -1,0 +1,242 @@
+diff --git a/hypryou/config.py b/hypryou/config.py
+--- a/hypryou/config.py
++++ b/hypryou/config.py
+@@ -179,6 +179,7 @@
+     "hyprsunset.value": False,
+     "hyprsunset.remember": True,
+ 
++    "clover.auto_brightness": False,
+     "clover.auto_rotate": False,
+     "lid_action": "dpms",
+     "monitors": [],
+diff --git a/hypryou/src/services/backlight.py b/hypryou/src/services/backlight.py
+--- a/hypryou/src/services/backlight.py
++++ b/hypryou/src/services/backlight.py
+@@ -1,15 +1,21 @@
+ 
++from config import Settings
++from pathlib import Path
++from src.services.clover_auto_brightness import AutoBrightness, SAMPLE_MS
++from src.services.hyprland_config import CloverSensorClaim, is_clover
+ from src.services.login1 import get_login_manager
+ from utils.service import Service, Signals
+ from utils.ref import Ref
+ from utils.logger import logger
+-from repository import gio
++from repository import gio, glib
+ from math import ceil
+ import typing as t
+ import os
+ 
+ NAMESPACE_DIR = "/sys/class/backlight"
++CLOVER_AUTO_BRIGHTNESS = "clover.auto_brightness"
++AUTOMATIC_BRIGHTNESS_SOURCE = -2
+ 
+ 
+ class BacklightDevice(Signals):
+     def __init__(self, device: str) -> None:
+@@ -168,6 +174,11 @@
+     def max_brightness(self) -> int:
+         return self._device.max_brightness
+ 
+     def set_brightness(self, value: int) -> None:
++        automatic = get_backlight_manager().auto_brightness
++        if automatic is not None and automatic.device is self._device:
++            if Settings().get(CLOVER_AUTO_BRIGHTNESS):
++                Settings().set(CLOVER_AUTO_BRIGHTNESS, False)
++            value = max(value, 1)
+         self._device.set_brightness(value, self.view_id)
+ 
+@@ -183,11 +194,84 @@
+             self.notify("changed-external", value)
++            self.notify("changed-external-origin", value, view_id == AUTOMATIC_BRIGHTNESS_SOURCE)
+ 
+ 
++class CloverAutoBrightness:
++    def __init__(self, device: BacklightDevice) -> None:
++        self.device = device
++        self.power = Path(device.directory) / "bl_power"
++        self.brightness = Path(device.brightness_file_path)
++        self.sensor = CloverSensorClaim(CLOVER_AUTO_BRIGHTNESS, "Light", lambda _proxy: None)
++        self.policy = AutoBrightness()
++        self.timer = 0
++        self.owner: str | None = None
++
++    def start(self) -> None:
++        self.sensor.start()
++        Settings().watch(CLOVER_AUTO_BRIGHTNESS, self.on_enabled)
++
++    def on_enabled(self, enabled: bool) -> None:
++        if self.timer:
++            glib.source_remove(self.timer)
++            self.timer = 0
++        self.reset()
++        if enabled:
++            self.timer = glib.timeout_add(SAMPLE_MS, self.tick)
++
++    def reset(self) -> None:
++        self.policy.reset()
++        self.owner = None
++
++    def panel_is_on(self) -> bool:
++        try:
++            return self.power.read_text().strip() == "0"
++        except OSError:
++            return False
++
++    def tick(self) -> bool:
++        self.timer = 0
++        if Settings().get(CLOVER_AUTO_BRIGHTNESS):
++            active = self.update_light()
++            if Settings().get(CLOVER_AUTO_BRIGHTNESS):
++                self.timer = glib.timeout_add(SAMPLE_MS if active else 1000, self.tick)
++        return False
++
++    def update_light(self) -> bool:
++        proxy = self.sensor.current_proxy()
++        maximum = self.device.max_brightness
++        if proxy is None or maximum <= 0 or not self.panel_is_on():
++            self.reset()
++            return False
++        owner = proxy.get_name_owner()
++        if owner != self.owner:
++            self.reset()
++            self.owner = owner
++        has_light = proxy.get_cached_property("HasAmbientLight")
++        unit = proxy.get_cached_property("LightLevelUnit")
++        light = proxy.get_cached_property("LightLevel")
++        if has_light is None or not has_light.unpack() or unit is None or unit.unpack() != "lux" or light is None:
++            self.reset()
++            return False
++        try:
++            current = int(self.brightness.read_text())
++        except (OSError, ValueError):
++            self.reset()
++            return False
++        next_level = self.policy.update(light.unpack(), current, maximum, glib.get_monotonic_time() / 1_000_000)
++        if next_level is not None and self.panel_is_on():
++            self.device.set_brightness(next_level, AUTOMATIC_BRIGHTNESS_SOURCE)
++        return True
++
++
+ class BacklightManager:
+     def __init__(self) -> None:
+         self.login1 = get_login_manager()
+         self.devices: list[BacklightDevice] = []
+         self.scan()
++        self.auto_brightness = None
++        if is_clover():
++            panel = next((device for device in self.devices if device.device == "backlight"), None)
++            if panel is not None:
++                self.auto_brightness = CloverAutoBrightness(panel)
+ 
+     def scan(self) -> None:
+         base_path = NAMESPACE_DIR
+@@ -231,4 +315,9 @@
+ class BacklightService(Service):
+     def app_init(self) -> None:
+         global _instance
+         _instance = BacklightManager()
++
++    def start(self) -> None:
++        automatic = get_backlight_manager().auto_brightness
++        if automatic is not None:
++            automatic.start()
+diff --git a/hypryou/src/modules/brightness.py b/hypryou/src/modules/brightness.py
+--- a/hypryou/src/modules/brightness.py
++++ b/hypryou/src/modules/brightness.py
+@@ -1,7 +1,8 @@
++from config import Settings
+ from utils.styles import toggle_css_class
+ from utils.logger import logger
+ from repository import gtk, layer_shell
+ from src.services.backlight import (
+     BacklightDevice, get_backlight_manager,
+-    BacklightDeviceView
++    BacklightDeviceView, CLOVER_AUTO_BRIGHTNESS
+ )
+@@ -96,7 +97,19 @@
+         self.list = gtk.Box(
+             orientation=gtk.Orientation.VERTICAL
+         )
+ 
++        self.auto_switch = None
++        if get_backlight_manager().auto_brightness is not None:
++            row = gtk.Box(css_classes=("brightness-item",), spacing=8)
++            label = gtk.Label(label="Automatic brightness", hexpand=True, xalign=0)
++            self.auto_switch = gtk.Switch(valign=gtk.Align.CENTER)
++            label.set_mnemonic_widget(self.auto_switch)
++            row.append(label)
++            row.append(self.auto_switch)
++            self.box.append(row)
++            self.auto_handler = self.auto_switch.connect("notify::active", self.on_auto_toggled)
++            self.auto_watch = Settings().watch(CLOVER_AUTO_BRIGHTNESS, self.update_auto_switch)
++
+         self.box.append(self.list)
+ 
+         self.items: dict[int, DeviceItem] = {}
+@@ -125,8 +138,20 @@
+             )
+             toggle_css_class(self, "with-min-height")
+ 
++    def on_auto_toggled(self, switch: gtk.Switch, *_: t.Any) -> None:
++        Settings().set(CLOVER_AUTO_BRIGHTNESS, switch.get_active())
++
++    def update_auto_switch(self, enabled: bool) -> None:
++        if self.auto_switch is not None:
++            self.auto_switch.handler_block(self.auto_handler)
++            self.auto_switch.set_active(enabled)
++            self.auto_switch.handler_unblock(self.auto_handler)
++
+     def destroy(self) -> None:
++        if self.auto_switch is not None:
++            Settings().unwatch(self.auto_watch)
++            self.auto_switch.disconnect(self.auto_handler)
+         for key, item in self.items.items():
+             item.destroy()
+             self.list.remove(item)
+         self.items.clear()
+diff --git a/hypryou/src/modules/popups.py b/hypryou/src/modules/popups.py
+--- a/hypryou/src/modules/popups.py
++++ b/hypryou/src/modules/popups.py
+@@ -191,27 +191,28 @@
+         self.device = BacklightDeviceView(device)
+         super().__init__(device.icon, num, "Brightness", 512)
+ 
+         self.handler = self.device.watch(
+-            "changed-external",
++            "changed-external-origin",
+             self.update_scale_value
+         )
+-        self.update_scale_value(device.brightness, False)
++        self.update_scale_value(device.brightness, automatic=True)
+ 
+     def destroy(self) -> None:
+         self.device.unwatch(self.handler)
+         self.device.destroy()
+         super().destroy()
+ 
+-    def update_scale_value(self, brightness: int, reveal: bool = True) -> None:
+-        self.event_counter += 1
+-        if self.event_counter < 3:
+-            return
+-        if reveal and not opened_windows.is_visible("brightness"):
+-            value = ceil(brightness / self.device.max_brightness * self.max)
+-            self.scale.handler_block(self.scale_handler)
+-            self.scale.set_value(value)
+-            self.scale.handler_unblock(self.scale_handler)
+-            self.update_percent()
++    def update_scale_value(self, brightness: int, automatic: bool) -> None:
++        value = ceil(brightness / self.device.max_brightness * self.max)
++        self.scale.handler_block(self.scale_handler)
++        try:
++            self.scale.set_value(value)
++        finally:
++            self.scale.handler_unblock(self.scale_handler)
++        self.update_percent()
++        if automatic:
++            return
++        if not opened_windows.is_visible("brightness"):
+             self.reveal()
+         elif self.revealed:
+             self.un_reveal()

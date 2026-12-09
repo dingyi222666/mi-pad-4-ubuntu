@@ -1,0 +1,37 @@
+Subject: [PATCH] Read the SoC name on ARM Linux
+
+--- a/hypryou/utils/system.py
++++ b/hypryou/utils/system.py
+@@ -43,12 +43,26 @@ def get_cpu_counts() -> int:
+ 
+ 
+ def get_cpu_name() -> str:
+-    with open('/proc/cpuinfo', 'r') as f:
+-        for line in f:
+-            if line.startswith('model name'):
+-                name = line.split(':')[1].strip()
+-                return name.split("@")[0]
+-    return 'Unknown CPU'
++    def read_soc(field: str) -> str:
++        try:
++            with open(f'/sys/devices/soc0/{field}', encoding='utf-8') as file:
++                return file.read().strip()
++        except OSError:
++            return ''
++
++    try:
++        with open('/proc/cpuinfo', encoding='utf-8') as file:
++            for line in file:
++                key, _separator, value = line.partition(':')
++                if key.strip() == 'model name' and (name := value.split('@', 1)[0].strip()):
++                    return name
++    except OSError:
++        pass
++    machine = read_soc('machine')
++    if machine:
++        family = read_soc('family')
++        return f'{family} {machine}' if family and family.casefold() not in machine.casefold() else machine
++    return os.uname().machine or 'Unknown CPU'
+ 
+ 
+ def get_cpu_percent(
