@@ -42,8 +42,9 @@ cache_address=${CLOVER_CACHE_ADDRESS:-$(getent ahostsv4 cache.nixos.org | awk 'N
 cache_network=()
 if [[ -n $cache_address ]]; then cache_network=(--add-host "cache.nixos.org:$cache_address"); fi
 
+nix_volume=${CLOVER_NIX_VOLUME:-clover-hypryou-build-store}
 docker run --rm --network host "${cache_network[@]}" \
-    --volume clover-nix-build-store:/nix \
+    --volume "$nix_volume:/nix" \
     --mount "type=bind,src=$downloads,dst=/downloads,readonly" \
     --mount "type=bind,src=$here,dst=/pkg,readonly" \
     --mount "type=bind,src=$publish,dst=/output" \
