@@ -1,0 +1,202 @@
+Subject: [PATCH] clover: support direct WC DMA-BUF encode, HEVC encode, and CBR max-QP cap on all resolutions
+
+On Xiaomi Mi Pad 4 (xiaomi,clover-lte) with Qualcomm Venus V4L2 encoder:
+1. Allow zero-copy write-combined DMA-BUF input whenever the caller exports
+   the NV12 surface write-only and matches the Venus stride/storage layout
+   (enabled by default on Clover unless CLOVER_VAAPI_VENUS_DIRECT=0).
+2. Enable optional HEVC hardware encode when CLOVER_VAAPI_VENUS_HEVC=1 and
+   the Venus encoder node advertises V4L2_PIX_FMT_HEVC.
+3. Cap CBR MAX_QP on Clover across all resolutions (default 30 for H.264,
+   34 for HEVC, overridable via CLOVER_VENUS_MAX_QP) so scene transitions
+   at 1280x800@60fps or 1920x1200@30fps do not collapse to QP 51 macroblocks.
+
+--- a/src/backend.cpp
++++ b/src/backend.cpp
+@@ -2,6 +2,7 @@
+ #include "internal.hpp"
+ #include <drm_fourcc.h>
+ #include <linux/dma-buf.h>
++#include <linux/videodev2.h>
+ #include <sys/ioctl.h>
+ #include <fcntl.h>
+ #include <unistd.h>
+@@ -94,10 +95,35 @@
+            (p == VAProfileH264ConstrainedBaseline || p == VAProfileH264Main ||
+             p == VAProfileH264High || is_hevc(p) || is_vp9(p) || (is_av1(p) && d.av1));
+ }
++static bool clover_hevc_encoder(const std::string &path) {
++    const char *enable = std::getenv("CLOVER_VAAPI_VENUS_HEVC");
++    if (!enable || std::strcmp(enable, "1"))
++        return false;
++    const int fd = open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
++    if (fd < 0)
++        return false;
++    v4l2_capability capabilities{};
++    v4l2_fmtdesc format{};
++    format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
++    bool found = false;
++    if (!ioctl(fd, VIDIOC_QUERYCAP, &capabilities) &&
++        (capabilities.device_caps & V4L2_CAP_VIDEO_M2M_MPLANE) &&
++        !std::strcmp(reinterpret_cast<const char *>(capabilities.driver), "qcom-venus")) {
++        for (; !ioctl(fd, VIDIOC_ENUM_FMT, &format); ++format.index) {
++            if (format.pixelformat == V4L2_PIX_FMT_HEVC) {
++                found = true;
++                break;
++            }
++        }
++    }
++    close(fd);
++    return found;
++}
+ static bool encode_supported(const Driver &d, VAProfile p, VAEntrypoint e) {
+     return !d.encoder_device.empty() && e == VAEntrypointEncSlice &&
+            (p == VAProfileH264ConstrainedBaseline || p == VAProfileH264Main ||
+-            p == VAProfileH264High || (p == VAProfileHEVCMain && !is_clover_lte()));
++            p == VAProfileH264High ||
++            (p == VAProfileHEVCMain && (!is_clover_lte() || clover_hevc_encoder(d.encoder_device))));
+ }
+ static unsigned encode_attribute(VAConfigAttribType type, VAProfile profile) {
+     (void)profile; // HEVC attributes are only available in libva >= 1.13.
+@@ -897,7 +923,7 @@
+                 c->encode_settings.hevc ? std::min(c->width, target->width) : c->width,
+                 c->encode_settings.hevc ? std::min(c->height, target->height) : c->height,
+                 c->profile, c->encode_settings, c->encode_picture,
+-                static_cast<drm_state *>(ctx->drm_state)->fd);
++                static_cast<drm_state *>(ctx->drm_state)->fd, target->memory.get());
+         }
+         auto task = c->encoder->encode(c->encode_settings, c->encode_picture, target, coded);
+         task->encoder = c->encoder;
+@@ -1130,7 +1156,10 @@
+     auto &desc = *static_cast<VADRMPRIMESurfaceDescriptor *>(out); desc = {};
+     desc.fourcc = m->fourcc; desc.width = s->width; desc.height = s->height; desc.num_objects = 1;
+     desc.objects[0].fd = fcntl(m->fd, F_DUPFD_CLOEXEC, 0);
+-    check(desc.objects[0].fd >= 0, "duplicate DMA-BUF fd"); if (!s->token) {
++    check(desc.objects[0].fd >= 0, "duplicate DMA-BUF fd");
++    if ((flags & VA_EXPORT_SURFACE_READ_WRITE) == VA_EXPORT_SURFACE_WRITE_ONLY)
++        m->write_exported = true;
++    if (!s->token) {
+         if (!s->persistent_export)
+             trace("surface=%#x persistent GEM export (copy if later decoded)", id);
+         s->persistent_export = true;
+--- a/src/encoder.cpp
++++ b/src/encoder.cpp
+@@ -341,7 +341,7 @@
+ 
+ struct Encoder::Impl {
+     int fd = -1, render_fd = -1;
+-    bool import = false;
++    bool import = false, clover_wc = false;
+     struct Job {
+         std::shared_ptr<EncodeTask> task;
+         std::shared_ptr<Buffer> output;
+@@ -362,6 +362,17 @@
+     std::array<int, 3> filter{};
+     std::vector<std::shared_ptr<Memory>> capture, raw;
+ 
++    bool input_layout(const Memory &memory) const {
++        return memory.fd >= 0 && memory.fourcc == VA_FOURCC_NV12 && memory.width >= width &&
++               memory.height >= height && memory.stride == stride &&
++               memory.storage_height == storage_height && !memory.data_offset &&
++               memory.size >= input_size;
++    }
++    bool clover_wc_input(const Memory &memory) const {
++        return input_layout(memory) && memory.origin == MemoryOrigin::MsmWriteCombined &&
++               memory.write_exported && !memory.mapping;
++    }
++
+     Impl(unsigned w, unsigned h, const EncodeSettings &s, unsigned cabac)
+         : width(w), height(h), settings(s), entropy(cabac) {}
+     ~Impl() {
+@@ -562,7 +573,8 @@
+ };
+ 
+ Encoder::Encoder(const std::string &device, unsigned width, unsigned height, VAProfile profile,
+-                 const EncodeSettings &s, const EncodePicture &p, int render_fd) {
++                 const EncodeSettings &s, const EncodePicture &p, int render_fd,
++                 const Memory *first_input) {
+     // VA contexts may use macroblock-aligned dimensions (FFmpeg does this).
+     // The sequence crop determines the visible dimensions sent to Iris.
+     if (!s.hevc) {
+@@ -666,7 +678,24 @@
+         e.control(V4L2_CID_MPEG_VIDEO_BITRATE_PEAK, s.peak_bitrate);
+     }
+     e.control(s.hevc ? V4L2_CID_MPEG_VIDEO_HEVC_MIN_QP : V4L2_CID_MPEG_VIDEO_H264_MIN_QP, s.min_qp);
+-    e.control(s.hevc ? V4L2_CID_MPEG_VIDEO_HEVC_MAX_QP : V4L2_CID_MPEG_VIDEO_H264_MAX_QP, s.max_qp);
++    unsigned max_qp = s.max_qp;
++    if (clover && s.rate_control == VA_RC_CBR) {
++        unsigned cap = s.hevc ? 34u : 30u;
++        if (const char *env_qp = std::getenv("CLOVER_VENUS_MAX_QP")) {
++            char *end = nullptr;
++            unsigned long parsed = std::strtoul(env_qp, &end, 10);
++            if (end && *end == '\0' && parsed >= 10 && parsed <= 51)
++                cap = static_cast<unsigned>(parsed);
++        } else if (!s.hevc) {
++            const char *legacy = std::getenv("CLOVER_VENUS_H264_QUALITY");
++            if (legacy && !std::strcmp(legacy, "qp34"))
++                cap = 34u;
++        }
++        max_qp = std::max(s.min_qp, std::min(s.max_qp, cap));
++        trace("Clover %s CBR max QP=%u (requested=%u, %ux%u)",
++              s.hevc ? "HEVC" : "H.264", max_qp, s.max_qp, width, height);
++    }
++    e.control(s.hevc ? V4L2_CID_MPEG_VIDEO_HEVC_MAX_QP : V4L2_CID_MPEG_VIDEO_H264_MAX_QP, max_qp);
+     e.configure_deblocking();
+     for (unsigned type : {CAPTURE, OUTPUT}) {
+         if (clover && type == CAPTURE)
+@@ -686,6 +715,17 @@
+     fmt.fmt.pix_mp.pixelformat = s.hevc ? V4L2_PIX_FMT_HEVC : V4L2_PIX_FMT_H264;
+     if (!clover)
+         checked(e.fd, VIDIOC_S_FMT, &fmt, "encoder refresh CAPTURE format");
++    const char *direct_env = std::getenv("CLOVER_VAAPI_VENUS_DIRECT");
++    const bool allow_direct = !direct_env || std::strcmp(direct_env, "0") != 0;
++    if (clover && !e.import && allow_direct &&
++        first_input && e.clover_wc_input(*first_input)) {
++        v4l2_capability caps{};
++        if (call(e.fd, VIDIOC_QUERYCAP, &caps) == 0 &&
++            !std::strcmp(reinterpret_cast<const char *>(caps.driver), "qcom-venus")) {
++            e.import = e.clover_wc = true;
++            trace("Clover Venus WC direct input selected for %ux%u", width, height);
++        }
++    }
+     for (unsigned type : {OUTPUT, CAPTURE}) {
+         v4l2_requestbuffers req{};
+         req.type = type;
+@@ -826,12 +866,12 @@
+                   "encoder input queue poll failed", VA_STATUS_ERROR_ENCODING_ERROR);
+             e.refresh();
+         }
+-        const bool direct =
+-            e.import && memory->fd >= 0 &&
+-            (memory->origin == MemoryOrigin::MsmCoherent || memory->origin == MemoryOrigin::Iris ||
+-             memory->origin == MemoryOrigin::DmaHeap) &&
+-            memory->stride == e.stride && memory->storage_height == e.storage_height &&
+-            !memory->data_offset && memory->size >= e.input_size;
++        if (e.clover_wc)
++            check(e.clover_wc_input(*memory), "Clover Venus DMA-BUF input layout or ownership changed",
++                  VA_STATUS_ERROR_INVALID_SURFACE);
++        const bool direct = e.import && e.input_layout(*memory) &&
++                            (e.clover_wc || memory->origin == MemoryOrigin::MsmCoherent ||
++                             memory->origin == MemoryOrigin::Iris || memory->origin == MemoryOrigin::DmaHeap);
+         if (!e.import) {
+             auto raw = e.raw[index];
+             copy_surface(*raw, *memory, e.width, e.height);
+--- a/src/internal.hpp
++++ b/src/internal.hpp
+@@ -53,6 +53,7 @@
+ enum class MemoryOrigin { Unknown, MsmWriteCombined, MsmCoherent, DmaHeap, Imported, Iris };
+ struct Memory {
+     MemoryOrigin origin = MemoryOrigin::Unknown;
++    bool write_exported = false;
+     int fd = -1;
+     void *mapping = nullptr;
+     size_t size = 0;
+@@ -265,7 +266,8 @@
+ 
+   public:
+     Encoder(const std::string &device, unsigned width, unsigned height, VAProfile profile,
+-            const EncodeSettings &settings, const EncodePicture &picture, int render_fd);
++            const EncodeSettings &settings, const EncodePicture &picture, int render_fd,
++            const Memory *first_input = nullptr);
+     ~Encoder();
+     std::shared_ptr<EncodeTask> encode(const EncodeSettings &settings, const EncodePicture &picture,
+                                        const std::shared_ptr<Surface> &input,

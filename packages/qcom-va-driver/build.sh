@@ -45,6 +45,7 @@ mkdir "$work/source"
 tar -xf /upstream.tar.gz -C "$work/source" --strip-components=1
 patch --batch --fuzz=0 -p1 -d "$work/source" < /patches/qcom-va-driver-clover-venus.patch
 patch --batch --fuzz=0 -p1 -d "$work/source" < /patches/qcom-va-driver-clover-h264-decode.patch
+patch --batch --fuzz=0 -p1 -d "$work/source" < /patches/qcom-va-driver-clover-venus-direct-qp.patch
 
 meson setup "$work/build" "$work/source" -Dbuildtype=release \
     -Dgpu_copy=disabled -Dcdsp_vpp=disabled -Dvulkan_vpp=disabled
