@@ -171,19 +171,26 @@ sed -i "s/\"_greetd\"/\"$greeter\"/" "$root/etc/greetd/config.toml"
 
 # 7. Optional Google Chrome ARM64 (without FD_MESA_DEBUG=noblit!)
 if [[ $install_chrome == yes ]]; then
-    echo "[rootfs] Installing Google Chrome ARM64..."
-    curl --fail --location --retry 2 --proto '=https' \
-        https://dl.google.com/linux/linux_signing_key.pub -o "$stage/google.asc"
-    fpr=$(gpg --batch --show-keys --with-colons "$stage/google.asc" |
-        awk -F: '$1 == "pub" { keys++ } $1 == "fpr" && !first++ { print $10 } END { if (keys != 1) exit 1 }')
-    test "$fpr" = "$GOOGLE_CHROME_GPG_FPR"
-    gpg --batch --dearmor < "$stage/google.asc" > "$stage/google.gpg"
-    install -D -m 0644 "$stage/google.gpg" "$root/usr/share/keyrings/clover-google-chrome.gpg"
-    printf '%s\n' 'deb [arch=arm64 signed-by=/usr/share/keyrings/clover-google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main' \
-        > "$root/etc/apt/sources.list.d/clover-google-chrome.list"
-    printf '%s\n' 'repo_add_once="false"' 'repo_reenable_on_distupgrade="false"' > "$root/etc/default/google-chrome"
-    "${inside[@]}" apt-get -o Acquire::Retries=2 update
-    "${inside[@]}" apt-get -o Acquire::Retries=2 install -y --no-install-recommends google-chrome-stable
+    if [[ -n ${CLOVER_CHROME_DEB:-} && -f ${CLOVER_CHROME_DEB} ]]; then
+        echo "[rootfs] Installing Google Chrome ARM64 from local .deb..."
+        install -m 0644 "$CLOVER_CHROME_DEB" "$root/tmp/clover-chrome.deb"
+        "${inside[@]}" apt-get -o Acquire::Retries=2 install -y --no-install-recommends /tmp/clover-chrome.deb
+        rm -f "$root/tmp/clover-chrome.deb"
+    else
+        echo "[rootfs] Installing Google Chrome ARM64 from official repo..."
+        curl --fail --location --retry 2 --proto '=https' \
+            https://dl.google.com/linux/linux_signing_key.pub -o "$stage/google.asc"
+        fpr=$(gpg --batch --show-keys --with-colons "$stage/google.asc" |
+            awk -F: '$1 == "pub" { keys++ } $1 == "fpr" && !first++ { print $10 } END { if (keys != 1) exit 1 }')
+        test "$fpr" = "$GOOGLE_CHROME_GPG_FPR"
+        gpg --batch --dearmor < "$stage/google.asc" > "$stage/google.gpg"
+        install -D -m 0644 "$stage/google.gpg" "$root/usr/share/keyrings/clover-google-chrome.gpg"
+        printf '%s\n' 'deb [arch=arm64 signed-by=/usr/share/keyrings/clover-google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main' \
+            > "$root/etc/apt/sources.list.d/clover-google-chrome.list"
+        printf '%s\n' 'repo_add_once="false"' 'repo_reenable_on_distupgrade="false"' > "$root/etc/default/google-chrome"
+        "${inside[@]}" apt-get -o Acquire::Retries=2 update
+        "${inside[@]}" apt-get -o Acquire::Retries=2 install -y --no-install-recommends google-chrome-stable
+    fi
 fi
 
 # 8. Kernel modules and firmware

@@ -82,6 +82,6 @@ let
   });
 in
 {
-  hyprland = pkgs.hyprland;
+  hyprland = pkgs.hyprland.out;
   inherit mesa hypryou;
 }
