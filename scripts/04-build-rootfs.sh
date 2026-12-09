@@ -156,12 +156,20 @@ printf '%s\n' "$CLOVER_HOSTNAME" > "$root/etc/hostname"
 printf '127.0.0.1 localhost\n127.0.1.1 %s\n::1 localhost ip6-localhost ip6-loopback\n' "$CLOVER_HOSTNAME" > "$root/etc/hosts"
 
 # 6. Apply declarative rootfs/ overlay (configs, UCM2, session scripts, Labwc fallback)
+# Use --no-preserve=mode,ownership so builds from WSL/NTFS (/mnt/g) never leak uid=1000 or 0777 permissions.
 echo "[rootfs] Applying declarative rootfs overlay..."
-cp -a "$repo_root/rootfs/etc/." "$root/etc/"
-cp -a "$repo_root/rootfs/usr/." "$root/usr/"
-chmod 0440 "$root/etc/sudoers.d/93-clover-desktop-admin"
+cp -r --no-preserve=mode,ownership "$repo_root/rootfs/etc/." "$root/etc/"
+cp -r --no-preserve=mode,ownership "$repo_root/rootfs/usr/." "$root/usr/"
+chown -R 0:0 "$root/etc/sudoers.d" "$root/etc/systemd" "$root/etc/NetworkManager" "$root/etc/udev" \
+    "$root/etc/wireplumber" "$root/etc/greetd" "$root/etc/xdg" "$root/etc/skel" \
+    "$root/usr/local" "$root/usr/share/alsa/ucm2"
+chmod 0755 "$root/etc/sudoers.d" "$root/etc/systemd/system/greetd.service.d"
+find "$root/etc/systemd" "$root/etc/NetworkManager/conf.d" "$root/etc/udev/rules.d" \
+     "$root/etc/wireplumber" "$root/etc/greetd" "$root/etc/xdg" "$root/usr/share/alsa/ucm2" \
+     -type f -exec chmod 0644 {} +
+chmod 0440 "$root/etc/sudoers.d/90-clover-admin" "$root/etc/sudoers.d/93-clover-desktop-admin"
 chmod 0755 "$root/usr/local/bin/clover-"* "$root/usr/local/sbin/clover-"*
-cp -a "$repo_root/rootfs/etc/skel/.config" "$root/home/desktop/"
+cp -r --no-preserve=mode,ownership "$repo_root/rootfs/etc/skel/.config" "$root/home/desktop/"
 "${inside[@]}" chown -R desktop:desktop /home/desktop/.config
 
 # Match distro greetd user name cleanly
@@ -200,15 +208,16 @@ tar --no-same-owner --strip-components=3 -xzf "$kernel_dir/modules-$LINUX_RELEAS
 test -s "$root/usr/lib/modules/$LINUX_RELEASE/modules.dep"
 
 # Public redistributable firmware
-cp -a "$workspace/downloads/firmware/." "$root/usr/lib/firmware/"
+cp -r --no-preserve=mode,ownership "$workspace/downloads/firmware/." "$root/usr/lib/firmware/"
 install -d -m 0755 "$root/usr/local/share/doc/clover-firmware"
-cp -a "$workspace/downloads/firmware-licenses/." "$root/usr/local/share/doc/clover-firmware/"
+cp -r --no-preserve=mode,ownership "$workspace/downloads/firmware-licenses/." "$root/usr/local/share/doc/clover-firmware/"
 
 # Optional private device-extracted firmware (modem/venus/speakers/sensors/ath10k board-2.bin)
 if [[ -n $local_firmware ]]; then
     test -d "$local_firmware"
-    cp -a "$local_firmware/." "$root/usr/lib/firmware/"
+    cp -r --no-preserve=mode,ownership "$local_firmware/." "$root/usr/lib/firmware/"
 fi
+chown -R 0:0 "$root/usr/lib/firmware" "$root/usr/local/share/doc/clover-firmware"
 if [[ -s "$root/usr/lib/firmware/venus.mdt" && ! -e "$root/usr/lib/firmware/qcom/venus-4.4/venus.mdt" ]]; then
     install -d -m 0755 "$root/usr/lib/firmware/qcom/venus-4.4"
     for blob in venus.{mdt,b00,b01,b02,b03,b04}; do
