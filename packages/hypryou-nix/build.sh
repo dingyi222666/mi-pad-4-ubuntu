@@ -84,19 +84,28 @@ docker run --rm --network host "${cache_network[@]}" \
         }
 
         nix_build hyprland > /output/hyprland.path
-        if [ -f /prebuilt-mesa/mesa.path ] && [ -d "$(cat /prebuilt-mesa/mesa.path)/lib/dri" ]; then
-            cp /prebuilt-mesa/mesa.path /output/mesa.path
-        else
-            nix_build mesa > /output/mesa.path
-        fi
         nix_build hypryou  > /output/hypryou.path
 
-        mesa_path=$(cat /output/mesa.path)
-        test -f "$mesa_path/share/glvnd/egl_vendor.d/50_mesa.json"
-        test -d "$mesa_path/lib/dri"
-
-        nix-store -qR $(cat /output/hyprland.path /output/mesa.path /output/hypryou.path) > /output/closure.paths
-        tar -czf /output/hypryou-mesa-runtime.tar.gz -T /output/closure.paths
+        if [ -f /prebuilt-mesa/mesa-runtime.tar.gz ] && [ -f /prebuilt-mesa/mesa.path ] && [ -f /prebuilt-mesa/closure.paths ]; then
+            cp /prebuilt-mesa/mesa.path /output/mesa.path
+            nix-store -qR $(cat /output/hyprland.path /output/hypryou.path) > /tmp/hl-hy.paths
+            stage=/tmp/merged-runtime
+            mkdir -p "$stage"
+            tar -xzf /prebuilt-mesa/mesa-runtime.tar.gz -C "$stage"
+            tar -cf - -T /tmp/hl-hy.paths | tar -xf - -C "$stage"
+            mesa_path=$(cat /output/mesa.path)
+            test -f "$stage$mesa_path/share/glvnd/egl_vendor.d/50_mesa.json"
+            test -d "$stage$mesa_path/lib/dri"
+            cat /tmp/hl-hy.paths /prebuilt-mesa/closure.paths | sort -u > /output/closure.paths
+            tar -czf /output/hypryou-mesa-runtime.tar.gz -C "$stage" nix
+        else
+            nix_build mesa > /output/mesa.path
+            mesa_path=$(cat /output/mesa.path)
+            test -f "$mesa_path/share/glvnd/egl_vendor.d/50_mesa.json"
+            test -d "$mesa_path/lib/dri"
+            nix-store -qR $(cat /output/hyprland.path /output/mesa.path /output/hypryou.path) > /output/closure.paths
+            tar -czf /output/hypryou-mesa-runtime.tar.gz -T /output/closure.paths
+        fi
         cd /output
         sha256sum hypryou-mesa-runtime.tar.gz hyprland.path mesa.path hypryou.path closure.paths > HYPRYOU-RUNTIME-SHA256SUMS
         sha256sum -c HYPRYOU-RUNTIME-SHA256SUMS
