@@ -1,0 +1,42 @@
+Subject: [PATCH] wifi: ath10k: gate implicit MSA ready on successful handshake
+
+For firmware without an MSA-ready indication, server arrival currently
+triggers board-data download even if the initial QMI exchange failed or
+the firmware already reported itself ready. Run the implicit MSA-ready
+path only after the exchange completes, as an alternative to waiting
+for the indication. Leave the explicit indication path unchanged.
+
+--- a/drivers/net/wireless/ath/ath10k/qmi.c
++++ b/drivers/net/wireless/ath/ath10k/qmi.c
+@@ -810,6 +810,8 @@ out:
+ 	return ret;
+ }
+ 
++static void ath10k_qmi_event_msa_ready(struct ath10k_qmi *qmi);
++
+ static void ath10k_qmi_event_server_arrive(struct ath10k_qmi *qmi)
+ {
+ 	struct ath10k *ar = qmi->ar;
+@@ -850,6 +852,11 @@ static void ath10k_qmi_event_server_arrive(struct ath10k_qmi *qmi)
+ 	if (ret)
+ 		goto err_setup_msa;
+ 
++	if (qmi->no_msa_ready_indicator) {
++		ath10k_dbg(ar, ATH10K_DBG_QMI, "qmi not waiting for msa_ready indicator\n");
++		ath10k_qmi_event_msa_ready(qmi);
++	}
++
+ 	return;
+ 
+ err_setup_msa:
+@@ -1052,10 +1059,6 @@ static void ath10k_qmi_driver_event_work(struct work_struct *work)
+ 		switch (event->type) {
+ 		case ATH10K_QMI_EVENT_SERVER_ARRIVE:
+ 			ath10k_qmi_event_server_arrive(qmi);
+-			if (qmi->no_msa_ready_indicator) {
+-				ath10k_info(ar, "qmi not waiting for msa_ready indicator");
+-				ath10k_qmi_event_msa_ready(qmi);
+-			}
+ 			break;
+ 		case ATH10K_QMI_EVENT_SERVER_EXIT:
+ 			ath10k_qmi_event_server_exit(qmi);

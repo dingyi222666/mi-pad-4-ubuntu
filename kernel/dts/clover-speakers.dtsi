@@ -1,0 +1,74 @@
+&blsp_i2c6 {
+	status = "okay";
+
+	clover_amp_left: audio-codec@4c {
+		compatible = "ti,tas2557";
+		reg = <0x4c>;
+		#sound-dai-cells = <0>;
+		reset-gpios = <&tlmm 80 GPIO_ACTIVE_LOW>;
+		interrupts-extended = <&tlmm 28 IRQ_TYPE_LEVEL_HIGH>;
+		vbat-supply = <&vph_pwr>;
+		iovdd-supply = <&vreg_l6b_3p3>;
+		avdd-supply = <&vreg_l6b_3p3>;
+		dvdd-supply = <&vreg_l6b_3p3>;
+		sound-name-prefix = "Left";
+		ti,channel = <0>;
+		firmware-name = "tas2557s_uCDSP_d9p.bin";
+	};
+
+	clover_amp_right: audio-codec@4e {
+		compatible = "ti,tas2557";
+		reg = <0x4e>;
+		#sound-dai-cells = <0>;
+		reset-gpios = <&tlmm 48 GPIO_ACTIVE_LOW>;
+		interrupts-extended = <&tlmm 55 IRQ_TYPE_LEVEL_HIGH>;
+		vbat-supply = <&vph_pwr>;
+		iovdd-supply = <&vreg_l6b_3p3>;
+		avdd-supply = <&vreg_l6b_3p3>;
+		dvdd-supply = <&vreg_l6b_3p3>;
+		sound-name-prefix = "Right";
+		ti,channel = <1>;
+		firmware-name = "tas2557s_uCDSP_d9p.bin";
+	};
+};
+
+&q6afedai {
+	dai@16 {
+		reg = <PRIMARY_MI2S_RX>;
+		qcom,sd-lines = <0>;
+	};
+};
+
+&sound {
+	pinctrl-0 = <&cdc_pdm_default>, <&cdc_dmic_default>, <&clover_pri_mi2s>;
+
+	pri-mi2s-dai-link {
+		link-name = "Primary MI2S Playback";
+		cpu {
+			sound-dai = <&q6afedai PRIMARY_MI2S_RX>;
+		};
+		platform {
+			sound-dai = <&q6routing>;
+		};
+		codec {
+			sound-dai = <&clover_amp_left>, <&clover_amp_right>;
+		};
+	};
+};
+
+&tlmm {
+	clover_pri_mi2s: clover-pri-mi2s-state {
+		clock-pins {
+			pins = "gpio12";
+			function = "pri_mi2s";
+		};
+		word-select-pins {
+			pins = "gpio13";
+			function = "pri_mi2s_ws";
+		};
+		data-pins {
+			pins = "gpio14", "gpio15";
+			function = "pri_mi2s";
+		};
+	};
+};

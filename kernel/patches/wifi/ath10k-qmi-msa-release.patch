@@ -1,0 +1,86 @@
+Subject: [PATCH] wifi: ath10k: release tracked MSA assignments on QMI teardown
+
+QMI server removal releases the WLAN modem memory assignments, but the
+local QMI deinit path can free its region table without doing so. Track
+successful assignments so error unwind, server exit, and local teardown
+release only regions that this instance assigned. This avoids leaving
+the next driver instance unable to assign the same reserved memory.
+
+--- a/drivers/net/wireless/ath/ath10k/qmi.h
++++ b/drivers/net/wireless/ath/ath10k/qmi.h
+@@ -97,6 +97,7 @@ struct ath10k_qmi {
+ 	struct list_head event_list;
+ 	spinlock_t event_lock; /* spinlock for qmi event list */
+ 	u32 nr_mem_region;
++	unsigned long assigned_msa;
+ 	struct ath10k_msa_mem_info mem_region[MAX_NUM_MEMORY_REGIONS];
+ 	struct ath10k_qmi_chip_info chip_info;
+ 	struct ath10k_qmi_board_info board_info;
+--- a/drivers/net/wireless/ath/ath10k/qmi.c
++++ b/drivers/net/wireless/ath/ath10k/qmi.c
+@@ -85,6 +85,16 @@ static int ath10k_qmi_unmap_msa_permission(struct ath10k_qmi *qmi,
+ 	return ret;
+ }
+ 
++static void ath10k_qmi_remove_msa_permission(struct ath10k_qmi *qmi)
++{
++	unsigned long region;
++
++	for_each_set_bit(region, &qmi->assigned_msa, MAX_NUM_MEMORY_REGIONS) {
++		if (!ath10k_qmi_unmap_msa_permission(qmi, &qmi->mem_region[region]))
++			clear_bit(region, &qmi->assigned_msa);
++	}
++}
++
+ static int ath10k_qmi_setup_msa_permissions(struct ath10k_qmi *qmi)
+ {
+ 	int ret;
+@@ -97,25 +107,14 @@ static int ath10k_qmi_setup_msa_permissions(struct ath10k_qmi *qmi)
+ 		ret = ath10k_qmi_map_msa_permission(qmi, &qmi->mem_region[i]);
+ 		if (ret)
+ 			goto err_unmap;
++		set_bit(i, &qmi->assigned_msa);
+ 	}
+ 
+ 	return 0;
+ 
+ err_unmap:
+-	for (i--; i >= 0; i--)
+-		ath10k_qmi_unmap_msa_permission(qmi, &qmi->mem_region[i]);
++	ath10k_qmi_remove_msa_permission(qmi);
+ 	return ret;
+ }
+ 
+-static void ath10k_qmi_remove_msa_permission(struct ath10k_qmi *qmi)
+-{
+-	int i;
+-
+-	if (qmi->msa_fixed_perm)
+-		return;
+-
+-	for (i = 0; i < qmi->nr_mem_region; i++)
+-		ath10k_qmi_unmap_msa_permission(qmi, &qmi->mem_region[i]);
+-}
+-
+ static int ath10k_qmi_msa_mem_info_send_sync_msg(struct ath10k_qmi *qmi)
+@@ -128,6 +127,12 @@ static int ath10k_qmi_msa_mem_info_send_sync_msg(struct ath10k_qmi *qmi)
+ 	int ret;
+ 	int i;
+ 
++	if (qmi->assigned_msa) {
++		ath10k_qmi_remove_msa_permission(qmi);
++		if (qmi->assigned_msa)
++			return -EBUSY;
++	}
++
+ 	req.msa_addr = ar->msa.paddr;
+ 	req.size = ar->msa.mem_size;
+ 
+@@ -1139,6 +1144,7 @@ int ath10k_qmi_deinit(struct ath10k *ar)
+ 	qmi->state = ATH10K_QMI_STATE_DEINIT;
+ 	qmi_handle_release(&qmi->qmi_hdl);
+ 	cancel_work_sync(&qmi->event_work);
++	ath10k_qmi_remove_msa_permission(qmi);
+ 	destroy_workqueue(qmi->event_wq);
+ 	kfree(qmi);
+ 	ar_snoc->qmi = NULL;

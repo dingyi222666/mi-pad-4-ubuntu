@@ -1,0 +1,3 @@
+&{/soc@0/spmi@800f000/pmic@3/pwm/led@3} {
+	linux,default-trigger = "qcom-battery-charging-or-full";
+};

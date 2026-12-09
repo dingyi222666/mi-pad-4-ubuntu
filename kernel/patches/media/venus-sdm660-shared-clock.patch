@@ -1,0 +1,116 @@
+--- a/drivers/media/platform/qcom/venus/core.h
++++ b/drivers/media/platform/qcom/venus/core.h
+@@ -250,6 +250,8 @@
+ 	unsigned long dump_core;
+ 	struct of_changeset *ocs;
+ 	bool hwmode_dev;
++	struct mutex vcodec_v3_lock;
++	unsigned long vcodec_v3_active;
+ };
+ 
+ struct vdec_controls {
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -410,6 +410,7 @@
+ 		return -ENODEV;
+ 
+ 	mutex_init(&core->pm_lock);
++	mutex_init(&core->vcodec_v3_lock);
+ 
+ 	core->pm_ops = venus_pm_get(core->res->hfi_version);
+ 	if (!core->pm_ops)
+@@ -563,6 +564,7 @@
+ 	hfi_destroy(core);
+ 
+ 	mutex_destroy(&core->pm_lock);
++	mutex_destroy(&core->vcodec_v3_lock);
+ 	mutex_destroy(&core->lock);
+ 	venus_dbgfs_deinit(core);
+ }
+--- a/drivers/media/platform/qcom/venus/pm_helpers.c
++++ b/drivers/media/platform/qcom/venus/pm_helpers.c
+@@ -8,6 +8,7 @@
+ #include <linux/interconnect.h>
+ #include <linux/iopoll.h>
+ #include <linux/kernel.h>
++#include <linux/of.h>
+ #include <linux/pm_domain.h>
+ #include <linux/pm_opp.h>
+ #include <linux/pm_runtime.h>
+@@ -495,23 +496,49 @@
+ 			       core->res->vcodec0_clks);
+ }
+ 
+-static int vdec_power_v3(struct device *dev, int on)
++static int vcodec_power_v3(struct device *dev, int on, u32 session_type)
+ {
+ 	struct venus_core *core = dev_get_drvdata(dev);
++	struct clk **clks = session_type == VIDC_SESSION_TYPE_DEC ?
++		core->vcodec0_clks : core->vcodec1_clks;
++	const unsigned long session = BIT(session_type);
++	bool shared = core->res->vcodec_num == 1 &&
++		of_device_is_compatible(core->dev->of_node, "qcom,sdm660-venus");
++	bool toggle = true;
+ 	int ret = 0;
+ 
+-	vcodec_control_v3(core, VIDC_SESSION_TYPE_DEC, true);
++	if (shared) {
++		mutex_lock(&core->vcodec_v3_lock);
++		toggle = !(core->vcodec_v3_active & ~session);
++	}
+ 
+-	if (on == POWER_ON)
+-		ret = vcodec_clks_enable(core, core->vcodec0_clks);
++	if (toggle)
++		vcodec_control_v3(core, session_type, true);
++
++	if (on == POWER_ON)
++		ret = vcodec_clks_enable(core, clks);
+ 	else
+-		vcodec_clks_disable(core, core->vcodec0_clks);
++		vcodec_clks_disable(core, clks);
+ 
+-	vcodec_control_v3(core, VIDC_SESSION_TYPE_DEC, false);
++	if (toggle)
++		vcodec_control_v3(core, session_type, false);
+ 
++	if (shared) {
++		if (on == POWER_ON && !ret)
++			core->vcodec_v3_active |= session;
++		else if (on != POWER_ON)
++			core->vcodec_v3_active &= ~session;
++		mutex_unlock(&core->vcodec_v3_lock);
++	}
++
+ 	return ret;
+ }
+ 
++static int vdec_power_v3(struct device *dev, int on)
++{
++	return vcodec_power_v3(dev, on, VIDC_SESSION_TYPE_DEC);
++}
++
+ static int venc_get_v3(struct device *dev)
+ {
+ 	struct venus_core *core = dev_get_drvdata(dev);
+@@ -522,19 +549,7 @@
+ 
+ static int venc_power_v3(struct device *dev, int on)
+ {
+-	struct venus_core *core = dev_get_drvdata(dev);
+-	int ret = 0;
+-
+-	vcodec_control_v3(core, VIDC_SESSION_TYPE_ENC, true);
+-
+-	if (on == POWER_ON)
+-		ret = vcodec_clks_enable(core, core->vcodec1_clks);
+-	else
+-		vcodec_clks_disable(core, core->vcodec1_clks);
+-
+-	vcodec_control_v3(core, VIDC_SESSION_TYPE_ENC, false);
+-
+-	return ret;
++	return vcodec_power_v3(dev, on, VIDC_SESSION_TYPE_ENC);
+ }
+ 
+ static const struct venus_pm_ops pm_ops_v3 = {

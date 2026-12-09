@@ -1,0 +1,31 @@
+Subject: [PATCH] power: supply: qcom_smbx: report USB input while charge is inhibited
+
+CURRENT_NOW and VOLTAGE_NOW represent the USB input and use the usbin_i
+and usbin_v ADC channels. The battery may be full or not charging even
+while the USB input supplies power. Gate the readings on the USB power
+path instead of battery charging status. Propagate register and ADC
+errors rather than reporting an invented zero on failure.
+
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -635,14 +635,17 @@ static int smb_get_iio_chan(struct smb_chip *chip, struct iio_channel *chan,
+ 			     int *val)
+ {
+-	int rc, status;
++	int rc, usb_online;
+ 
+-	rc = smb_get_prop_status(chip, &status);
+-	if (rc < 0 || status != POWER_SUPPLY_STATUS_CHARGING) {
++	rc = smb_get_prop_usb_online(chip, &usb_online);
++	if (rc < 0)
++		return rc;
++
++	if (!usb_online) {
+ 		*val = 0;
+ 		return 0;
+ 	}
+ 
+ 	if (IS_ERR(chan)) {
+ 		dev_err(chip->dev, "Failed to chan, err = %li", PTR_ERR(chan));
+ 		return PTR_ERR(chan);
+ 	}

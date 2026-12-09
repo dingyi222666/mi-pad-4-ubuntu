@@ -1,0 +1,15 @@
+# Declarative Kconfig fragment merged on top of sdm660_defconfig
+# AppArmor security (required for Ubuntu 24.04 + Docker)
+CONFIG_SECURITY_APPARMOR=y
+CONFIG_SECURITY_NETWORK=y
+CONFIG_SECURITYFS=y
+CONFIG_AUDIT=y
+
+# Compressed RAM swap (1.5 GiB zram0 via systemd-zram-generator)
+CONFIG_SWAP=y
+CONFIG_ZRAM=y
+CONFIG_ZRAM_BACKEND_ZSTD=y
+
+# Deterministic kernel release naming
+CONFIG_LOCALVERSION="-sdm660-clover"
+# CONFIG_LOCALVERSION_AUTO is not set

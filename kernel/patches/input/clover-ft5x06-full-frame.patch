@@ -1,0 +1,66 @@
+--- a/drivers/input/touchscreen/edt-ft5x06.c
++++ b/drivers/input/touchscreen/edt-ft5x06.c
+@@ -25,6 +25,7 @@
+ #include <linux/irq.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/property.h>
+ #include <linux/ratelimit.h>
+ #include <linux/regmap.h>
+@@ -134,6 +135,7 @@
+ 	int offset_y;
+ 	int report_rate;
+ 	int max_support_points;
++	bool clover_full_frame;
+ 	int point_len;
+ 	u8 tdata_cmd;
+ 	int tdata_len;
+@@ -311,6 +313,8 @@
+ 				    error);
+ 		goto out;
+ 	}
++	if (tsdata->clover_full_frame && (rdbuf[2] & 0x0f) > tsdata->max_support_points)
++		goto out;
+ 
+ 	for (i = 0; i < tsdata->max_support_points; i++) {
+ 		u8 *buf = &rdbuf[i * tsdata->point_len + tsdata->tdata_offset];
+@@ -341,6 +345,8 @@
+ 					       x, y, true);
+ 	}
+ 
++	if (tsdata->clover_full_frame)
++		input_mt_drop_unused(tsdata->input);
+ 	input_mt_report_pointer_emulation(tsdata->input, true);
+ 	input_sync(tsdata->input);
+ 
+@@ -1111,6 +1117,18 @@
+ 
+ 	regulator_disable(data->vcc);
+ 	regulator_disable(data->iovcc);
++}
++
++static bool edt_ft5x06_is_clover_full_frame(struct edt_ft5x06_ts_data *tsdata)
++{
++	struct i2c_client *client = tsdata->client;
++	unsigned int high, low;
++
++	return tsdata->version == GENERIC_FT && client->addr == 0x38 &&
++	       of_machine_is_compatible("xiaomi,clover-lte") &&
++	       of_device_is_compatible(client->dev.of_node, "edt,edt-ft5406") &&
++	       !regmap_read(tsdata->regmap, 0xa3, &high) && high == 0x54 &&
++	       !regmap_read(tsdata->regmap, 0x9f, &low) && low == 0x22;
+ }
+ 
+ static int edt_ft5x06_ts_probe(struct i2c_client *client)
+@@ -1260,6 +1278,10 @@
+ 	 * register read access and ignores writes.
+ 	 */
+ 	regmap_read(tsdata->regmap, 0x00, &val);
++
++	tsdata->clover_full_frame = edt_ft5x06_is_clover_full_frame(tsdata);
++	if (tsdata->clover_full_frame)
++		tsdata->max_support_points = 10;
+ 
+ 	edt_ft5x06_ts_set_tdata_parameters(tsdata);
+ 	edt_ft5x06_ts_set_regs(tsdata);

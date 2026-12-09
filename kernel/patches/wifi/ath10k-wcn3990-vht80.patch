@@ -1,0 +1,23 @@
+Subject: [PATCH] wifi: ath10k: limit Clover's WCN3990 VHT negotiation to 80 MHz
+
+Both test BSSes on channel 36 advertise a contiguous 160 MHz channel.
+mac80211 selects VHT160 before authentication and the firmware leaves
+management frames pending until peer removal. Correct the advertised
+width at registration, so mac80211 can select a usable VHT80 channel.
+This is a Clover kernel build policy, verified on WCN3990 firmware
+WLAN.HL.1.0.1.c2-00392; it is not a claim about all WCN3990 firmware.
+
+--- a/drivers/net/wireless/ath/ath10k/mac.c
++++ b/drivers/net/wireless/ath/ath10k/mac.c
+@@ -4894,6 +4894,11 @@ static struct ieee80211_sta_vht_cap ath10k_create_vht_cap(struct ath10k *ar)
+ 	vht_cap.vht_supported = 1;
+ 	vht_cap.cap = ar->vht_cap_info;
+ 
++	if (ar->hw_rev == ATH10K_HW_WCN3990)
++		vht_cap.cap &= ~(IEEE80211_VHT_CAP_SUPP_CHAN_WIDTH_MASK |
++				 IEEE80211_VHT_CAP_SHORT_GI_160 |
++				 IEEE80211_VHT_CAP_EXT_NSS_BW_MASK);
++
+ 	if (ar->vht_cap_info & (IEEE80211_VHT_CAP_SU_BEAMFORMEE_CAPABLE |
+ 				IEEE80211_VHT_CAP_MU_BEAMFORMEE_CAPABLE)) {
+ 		val = ath10k_mac_get_vht_cap_bf_sts(ar);

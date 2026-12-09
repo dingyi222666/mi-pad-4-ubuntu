@@ -1,0 +1,266 @@
+Subject: [PATCH] iio: qcom-smgr: honor sampling frequency and format buffered scans
+
+Keep the requested sample rate across buffer disables and reject writes
+while capture is active. Pack only selected axes into initialized and
+aligned storage, leaving room for an IIO timestamp. Use the selected host
+clock at report receipt rather than advertising SSC ticks as nanoseconds.
+
+diff --git a/drivers/iio/common/qcom_smgr/qcom_smgr.c b/drivers/iio/common/qcom_smgr/qcom_smgr.c
+--- a/drivers/iio/common/qcom_smgr/qcom_smgr.c
++++ b/drivers/iio/common/qcom_smgr/qcom_smgr.c
+@@ -202,6 +202,8 @@
+ 
+ 		sensor->data_types[i].max_sample_rate =
+ 			resp.data_types[i].max_sample_rate_hz;
++		sensor->data_types[i].cur_sample_rate =
++			sensor->data_types[i].max_sample_rate;
+ 	}
+ 
+ 	return 0;
+@@ -226,35 +228,14 @@
+ 	if (enable) {
+ 		req.action = SNS_SMGR_BUFFERING_ACTION_ADD;
+ 
+-		/*
+-		 * Report rate and sample rate can be configured separately.
+-		 * The former is the rate at which buffering report indications
+-		 * are sent, while the latter is the actual sample rate of the
+-		 * sensor. If report rate is set lower than sample rate,
+-		 * multiple samples can be bundled and sent in one report.
+-		 * A report cannot have 0 samples, therefore report rate cannot
+-		 * be higher than sample rate.
+-		 *
+-		 * Fow now we default to the maximum sample rate and set the
+-		 * report rate such that every report contains only 1 sample.
+-		 * This gives us the lowest latency.
+-		 */
+-		if (sensor->data_types[0].native_sample_rates)
+-			sample_rate = sensor->data_types[0].native_sample_rates
+-					[sensor->data_types[0]
+-						 .native_sample_rate_count - 1];
+-
+-		/*
+-		 * SMGR may support a lower maximum sample rate than natively
+-		 * supported by the sensor.
+-		 */
+-		if (sample_rate == 0 ||
+-		    sample_rate > sensor->data_types[0].max_sample_rate)
+-			sample_rate = sensor->data_types[0].max_sample_rate;
++		sample_rate = sensor->data_types[0].cur_sample_rate;
++		if (!sample_rate)
++			return -EINVAL;
+ 
+ 		req.report_rate = sample_rate * SMGR_REPORT_RATE_HZ;
+ 
+ 		req.item_len = 1;
+@@ -299,9 +280,6 @@
+ 		return -EREMOTEIO;
+ 	}
+ 
+-	/* Keep track of requested sample rate */
+-	sensor->data_types[0].cur_sample_rate = sample_rate;
+-
+ 	return 0;
+ }
+ 
+@@ -313,25 +291,33 @@
+ 		container_of(hdl, struct qcom_smgr, sns_smgr_hdl);
+-	struct sns_smgr_buffering_report_ind *ind =
+-		(struct sns_smgr_buffering_report_ind *)data;
++	const struct sns_smgr_buffering_report_ind *ind = data;
+ 	struct qcom_smgr_sensor *sensor;
++	struct iio_dev *iio_dev;
++	struct {
++		__le32 values[3];
++		s64 timestamp __aligned(8);
++	} scan = {};
++	unsigned int channel, count = 0;
+ 	u8 i;
+ 
++	if (!ind->samples_len)
++		return;
++
+ 	for (i = 0; i < smgr->sensor_count; ++i) {
+ 		sensor = &smgr->sensors[i];
+ 
+ 		/* Find sensor matching report */
+ 		if (sensor->id != ind->report_id)
+ 			continue;
+ 
+-		if (!sensor->iio_dev)
+-			/* Corresponding driver was unloaded. Ignore remaining reports. */
++		iio_dev = sensor->iio_dev;
++		if (!iio_dev || !iio_dev->active_scan_mask)
+ 			return;
+ 
+-		/*
+-		 * Since we are matching report rate with sample rate, we only
+-		 * get a single sample in every report.
+-		 */
+-		iio_push_to_buffers_with_timestamp(sensor->iio_dev,
+-						   ind->samples[0].values,
+-						   ind->metadata.timestamp);
++		iio_for_each_active_channel(iio_dev, channel) {
++			if (channel >= ARRAY_SIZE(scan.values))
++				return;
++			scan.values[count++] = cpu_to_le32(ind->samples[0].values[channel]);
++		}
++		iio_push_to_buffers_with_ts(iio_dev, &scan, sizeof(scan),
++					    iio_get_time_ns(iio_dev));
+ 
+ 		break;
+ 	}
+@@ -432,45 +418,22 @@
+ 	struct qcom_smgr_iio_priv *priv = iio_priv(iio_dev);
++	struct qcom_smgr_data_type_item *type = &priv->sensor->data_types[0];
+ 
+-	switch (mask) {
+-	case IIO_CHAN_INFO_SAMP_FREQ:
+-		priv->sensor->data_types[0].cur_sample_rate = val;
+-
+-		/*
+-		 * Send new SMGR buffering request with updated rates
+-		 * if buffer is enabled
+-		 */
+-		if (iio_buffer_enabled(iio_dev))
+-			return iio_dev->setup_ops->postenable(iio_dev);
+-
+-		return 0;
+-	}
+-
+-	return -EINVAL;
+-}
+-
+-static int qcom_smgr_iio_read_avail(struct iio_dev *iio_dev,
+-				    struct iio_chan_spec const *chan,
+-				    const int **vals, int *type, int *length,
+-				    long mask)
+-{
+-	struct qcom_smgr_iio_priv *priv = iio_priv(iio_dev);
+-	const int samp_freq_vals[3] = {
+-		1, 1, priv->sensor->data_types[0].cur_sample_rate
+-	};
+-
+-	switch (mask) {
+-	case IIO_CHAN_INFO_SAMP_FREQ:
+-		*type = IIO_VAL_INT;
+-		*vals = samp_freq_vals;
+-		*length = ARRAY_SIZE(samp_freq_vals);
+-		return IIO_AVAIL_RANGE;
+-	}
++	if (mask != IIO_CHAN_INFO_SAMP_FREQ || val2 ||
++	    val < 1 || val > type->max_sample_rate)
++		return -EINVAL;
+ 
+-	return -EINVAL;
++	if (!iio_device_claim_direct(iio_dev))
++		return -EBUSY;
++	type->cur_sample_rate = val;
++	iio_device_release_direct(iio_dev);
++
++	return 0;
+ }
+ 
+ const struct iio_info qcom_smgr_iio_info = {
+ 	.read_raw = qcom_smgr_iio_read_raw,
+ 	.write_raw = qcom_smgr_iio_write_raw,
+-	.read_avail = qcom_smgr_iio_read_avail,
+ };
+@@ -548,9 +511,5 @@
+ 		for (j = 0; j < smgr->sensors[i].data_type_count; j++) {
+-			/* Default to maximum sample rate */
+-			smgr->sensors[i].data_types->cur_sample_rate =
+-				smgr->sensors[i].data_types->max_sample_rate;
+-
+ 			dev_info(smgr->dev, "0x%02x,%d: %s %s\n",
+ 				smgr->sensors[i].id,
+diff --git a/drivers/iio/accel/qcom_smgr_accel.c b/drivers/iio/accel/qcom_smgr_accel.c
+--- a/drivers/iio/accel/qcom_smgr_accel.c
++++ b/drivers/iio/accel/qcom_smgr_accel.c
+@@ -60,13 +60,3 @@
+ 	},
+-	{
+-		.type = IIO_TIMESTAMP,
+-		.channel = -1,
+-		.scan_index = 3,
+-		.scan_type = {
+-			.sign = 'u',
+-			.realbits = 32,
+-			.storagebits = 64,
+-			.endianness = IIO_LE,
+-		},
+-	},
++	IIO_CHAN_SOFT_TIMESTAMP(3),
+ };
+diff --git a/drivers/iio/gyro/qcom_smgr_gyro.c b/drivers/iio/gyro/qcom_smgr_gyro.c
+--- a/drivers/iio/gyro/qcom_smgr_gyro.c
++++ b/drivers/iio/gyro/qcom_smgr_gyro.c
+@@ -60,13 +60,3 @@
+ 	},
+-	{
+-		.type = IIO_TIMESTAMP,
+-		.channel = -1,
+-		.scan_index = 3,
+-		.scan_type = {
+-			.sign = 'u',
+-			.realbits = 32,
+-			.storagebits = 64,
+-			.endianness = IIO_LE,
+-		},
+-	},
++	IIO_CHAN_SOFT_TIMESTAMP(3),
+ };
+diff --git a/drivers/iio/magnetometer/qcom_smgr_mag.c b/drivers/iio/magnetometer/qcom_smgr_mag.c
+--- a/drivers/iio/magnetometer/qcom_smgr_mag.c
++++ b/drivers/iio/magnetometer/qcom_smgr_mag.c
+@@ -60,13 +60,3 @@
+ 	},
+-	{
+-		.type = IIO_TIMESTAMP,
+-		.channel = -1,
+-		.scan_index = 3,
+-		.scan_type = {
+-			.sign = 'u',
+-			.realbits = 32,
+-			.storagebits = 64,
+-			.endianness = IIO_LE,
+-		},
+-	},
++	IIO_CHAN_SOFT_TIMESTAMP(3),
+ };
+diff --git a/drivers/iio/pressure/qcom_smgr_pressure.c b/drivers/iio/pressure/qcom_smgr_pressure.c
+--- a/drivers/iio/pressure/qcom_smgr_pressure.c
++++ b/drivers/iio/pressure/qcom_smgr_pressure.c
+@@ -28,13 +28,3 @@
+ 	},
+-	{
+-		.type = IIO_TIMESTAMP,
+-		.channel = -1,
+-		.scan_index = 3,
+-		.scan_type = {
+-			.sign = 'u',
+-			.realbits = 32,
+-			.storagebits = 64,
+-			.endianness = IIO_LE,
+-		},
+-	},
++	IIO_CHAN_SOFT_TIMESTAMP(3),
+ };
+diff --git a/drivers/iio/proximity/qcom_smgr_prox.c b/drivers/iio/proximity/qcom_smgr_prox.c
+--- a/drivers/iio/proximity/qcom_smgr_prox.c
++++ b/drivers/iio/proximity/qcom_smgr_prox.c
+@@ -27,13 +27,3 @@
+ 	},
+-	{
+-		.type = IIO_TIMESTAMP,
+-		.channel = -1,
+-		.scan_index = 3,
+-		.scan_type = {
+-			.sign = 'u',
+-			.realbits = 32,
+-			.storagebits = 64,
+-			.endianness = IIO_LE,
+-		},
+-	},
++	IIO_CHAN_SOFT_TIMESTAMP(3),
+ };

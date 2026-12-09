@@ -1,0 +1,20 @@
+Subject: [PATCH] wifi: ath10k: report the firmware status for bundled management TX
+
+The bundled completion parser provides separate arrays for descriptor IDs
+and completion statuses. Reading the descriptor ID as the status makes
+mac80211 see an ACK for descriptor zero even if firmware dropped the frame,
+and suppresses a real ACK for any nonzero descriptor.
+
+Use the status array, as the single-report completion path already does.
+
+--- a/drivers/net/wireless/ath/ath10k/wmi.c
++++ b/drivers/net/wireless/ath/ath10k/wmi.c
+@@ -2512,7 +2512,7 @@
+ 	for (i = 0; i < num_reports; i++) {
+ 		memset(&param, 0, sizeof(struct mgmt_tx_compl_params));
+ 		param.desc_id = __le32_to_cpu(arg.desc_ids[i]);
+-		param.status = __le32_to_cpu(arg.desc_ids[i]);
++		param.status = __le32_to_cpu(arg.status[i]);
+ 
+ 		if (test_bit(WMI_SERVICE_TX_DATA_ACK_RSSI, ar->wmi.svc_map))
+ 			param.ack_rssi = __le32_to_cpu(arg.ack_rssi[i]);

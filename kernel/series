@@ -1,0 +1,26 @@
+# Default kernel driver patch series for Xiaomi Mi Pad 4 (8-inch LTE, BOE NT51021)
+# Applied in order on top of pinned sdm660-mainline Linux tree.
+
+# Display: stock 8-inch BOE NT51021 LP DSI sequences + DPU < 5 DPMS wake fix
+patches/display/panel-nt51021-boe-8inch-stock.patch
+patches/display/dpu-skip-legacy-ctl-teardown-flush.patch
+
+# Media: Qualcomm Venus HFI3 encoder compat + SDM660 shared-clock runtime PM fix
+patches/media/venus-hfi3-encoder-compat.patch
+patches/media/venus-sdm660-shared-clock.patch
+
+# Wi-Fi: ath10k WCN3990 QMI/MSA/WMI/VHT80 fixes
+patches/wifi/ath10k-qmi-msa-release.patch
+patches/wifi/ath10k-wmi-mgmt-tx-bundle-status.patch
+patches/wifi/ath10k-wcn3990-vht80.patch
+patches/wifi/ath10k-qmi-gate-board-download.patch
+
+# Sensors: Qualcomm SMGR IIO buffered light/scan fixes
+patches/iio/qcom-smgr-light-data-type.patch
+patches/iio/qcom-smgr-buffer-scan.patch
+
+# Power: PM660 SMBX USB telemetry while inhibiting charge
+patches/power/qcom-smbx-usb-input-telemetry.patch
+
+# Touch: full 10-point frame + unused slot release (set CLOVER_DISABLE_TOUCH=yes to disable in DT instead)
+patches/input/clover-ft5x06-full-frame.patch

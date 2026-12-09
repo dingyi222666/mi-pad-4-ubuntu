@@ -1,0 +1,106 @@
+Subject: [PATCH] iio: qcom-smgr: use the advertised proximity/light data type
+
+SMGR groups proximity and light under the same sensor ID. A light-only
+sensor can advertise the secondary data type as its first and only item.
+Keep the wire data type rather than assuming that array index zero means
+primary. Expose that secondary channel as illuminance instead of proximity.
+This retains the current single-channel selection for combined sensors.
+
+--- a/include/linux/iio/common/qcom_smgr.h
++++ b/include/linux/iio/common/qcom_smgr.h
+@@ -30,6 +30,7 @@ struct qcom_smgr_data_type_item {
+ 	const char *name;
+ 	const char *vendor;
+ 
++	u8 data_type;
+ 	u32 range;
+ 
+ 	size_t native_sample_rate_count;
+@@ -44,10 +45,6 @@ struct qcom_smgr_sensor {
+ 	enum qcom_smgr_sensor_type type;
+ 
+ 	u8 data_type_count;
+-	/*
+-	 * Only SNS_SMGR_DATA_TYPE_PRIMARY is used at the moment, but we store
+-	 * SNS_SMGR_DATA_TYPE_SECONDARY when available as well for future use.
+-	 */
+ 	struct qcom_smgr_data_type_item *data_types;
+ 
+ 	struct iio_dev *iio_dev;
+--- a/drivers/iio/common/qcom_smgr/qcom_smgr.c
++++ b/drivers/iio/common/qcom_smgr/qcom_smgr.c
+@@ -183,6 +183,7 @@ static int qcom_smgr_request_single_sensor_info(struct qcom_smgr *smgr,
+ 			smgr->dev, resp.data_types[i].name, GFP_KERNEL);
+ 		sensor->data_types[i].vendor = devm_kstrdup_const(
+ 			smgr->dev, resp.data_types[i].vendor, GFP_KERNEL);
++		sensor->data_types[i].data_type = resp.data_types[i].data_type;
+ 
+ 		sensor->data_types[i].range = resp.data_types[i].range;
+ 
+@@ -255,7 +256,7 @@ static int qcom_smgr_request_buffering(struct qcom_smgr *smgr,
+ 
+ 		req.item_len = 1;
+ 		req.items[0].sensor_id = sensor->id;
+-		req.items[0].data_type = SNS_SMGR_DATA_TYPE_PRIMARY;
++		req.items[0].data_type = sensor->data_types[0].data_type;
+ 
+ 		req.items[0].sampling_rate = sample_rate;
+ 
+@@ -551,12 +552,14 @@ static int qcom_smgr_probe(struct qrtr_device *qdev)
+ 				smgr->sensors[i].data_types->max_sample_rate;
+ 
+ 			dev_info(smgr->dev, "0x%02x,%d: %s %s\n",
+-				smgr->sensors[i].id, j,
++				smgr->sensors[i].id,
++				smgr->sensors[i].data_types[j].data_type,
+ 				smgr->sensors[i].data_types[j].vendor,
+ 				smgr->sensors[i].data_types[j].name);
+ 		}
+ 
+-		qcom_smgr_register_sensor(smgr, &smgr->sensors[i]);
++		if (smgr->sensors[i].data_type_count)
++			qcom_smgr_register_sensor(smgr, &smgr->sensors[i]);
+ 	}
+ 
+ 	return 0;
+--- a/drivers/iio/proximity/qcom_smgr_prox.c
++++ b/drivers/iio/proximity/qcom_smgr_prox.c
+@@ -42,6 +42,7 @@ static const struct iio_chan_spec qcom_smgr_prox_iio_channels[] = {
+ static int qcom_smgr_prox_probe(struct platform_device *pdev)
+ {
+ 	struct iio_dev *iio_dev;
++	struct iio_chan_spec *channels;
+ 	struct qcom_smgr_iio_priv *priv;
+ 	int ret;
+ 
+@@ -51,12 +52,21 @@ static int qcom_smgr_prox_probe(struct platform_device *pdev)
+ 
+ 	priv = iio_priv(iio_dev);
+ 	priv->sensor = *(struct qcom_smgr_sensor **)pdev->dev.platform_data;
+-	priv->sensor->iio_dev = iio_dev;
+ 
+ 	iio_dev->name = "qcom-smgr-prox";
+ 	iio_dev->info = &qcom_smgr_iio_info;
+ 	iio_dev->channels = qcom_smgr_prox_iio_channels;
+ 	iio_dev->num_channels = ARRAY_SIZE(qcom_smgr_prox_iio_channels);
++	if (priv->sensor->data_types[0].data_type == SNS_SMGR_DATA_TYPE_SECONDARY) {
++		channels = devm_kmemdup(&pdev->dev, qcom_smgr_prox_iio_channels,
++				      sizeof(qcom_smgr_prox_iio_channels), GFP_KERNEL);
++		if (!channels)
++			return -ENOMEM;
++		channels[0].type = IIO_LIGHT;
++		channels[0].info_mask_separate &= ~BIT(IIO_CHAN_INFO_OFFSET);
++		iio_dev->name = "qcom-smgr-light";
++		iio_dev->channels = channels;
++	}
+ 
+ 	ret = devm_iio_kfifo_buffer_setup(&pdev->dev, iio_dev,
+ 					  &qcom_smgr_buffer_ops);
+@@ -73,6 +83,7 @@ static int qcom_smgr_prox_probe(struct platform_device *pdev)
+ 	}
+ 
+ 	platform_set_drvdata(pdev, priv->sensor);
++	priv->sensor->iio_dev = iio_dev;
+ 
+ 	return 0;
+ }

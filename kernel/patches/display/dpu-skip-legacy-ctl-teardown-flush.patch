@@ -1,0 +1,28 @@
+Subject: [EXPERIMENT] drm/msm/dpu: don't flush a legacy CTL after its interface has stopped
+
+Backport of Dmitry Baryshkov's upstream proposal:
+https://lists.openwall.net/linux-kernel/2026/10/03/5
+
+On DPU < 5, CTL_FLUSH latches on interface vsync. The teardown helper
+runs after the timing engine has stopped, so flushing here can leave
+bits pending across CTL reset. The next mode then waits for a flush
+that cannot complete. Defer the register flush to the next user on
+legacy CTLs, keeping the reset and software bookkeeping intact.
+
+Fixes: 22cb02bc96ff ("drm/msm/disp/dpu: reset the datapath after timing engine disable")
+
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -2339,8 +2339,10 @@ void dpu_encoder_helper_phys_cleanup(struct dpu_encoder_phys *phys_enc)
+ 	if (ctl->ops.reset_intf_cfg)
+ 		ctl->ops.reset_intf_cfg(ctl, &intf_cfg);
+ 
+-	ctl->ops.trigger_flush(ctl);
+-	ctl->ops.trigger_start(ctl);
++	if (phys_enc->dpu_kms->catalog->mdss_ver->core_major_ver >= 5) {
++		ctl->ops.trigger_flush(ctl);
++		ctl->ops.trigger_start(ctl);
++	}
+ 	ctl->ops.clear_pending_flush(ctl);
+ }
+ 
