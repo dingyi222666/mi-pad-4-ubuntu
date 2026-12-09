@@ -8,7 +8,7 @@ for mode in "$@"; do [[ $mode =~ ^(stock|[a-z][a-z0-9-]*)(:(buffer|finish|frameb
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 host=(ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes
       -o "UserKnownHostsFile=${CLOVER_KNOWN_HOSTS_FILE:-$here/../outputs/.clover-trial-known-hosts}"
-      -o HostKeyAlias=172.16.42.1 cloveradmin@192.168.1.250)
+      -o HostKeyAlias=172.16.42.1 "${CLOVER_SSH_USER:-cloveradmin}@${CLOVER_SSH_HOST:-172.16.42.1}")
 remote=$("${host[@]}" -n 'sudo -n mktemp -d /run/clover-blit.XXXXXX')
 [[ $remote =~ ^/run/clover-blit\.[A-Za-z0-9]+$ ]]
 trap '"${host[@]}" -n "sudo -n rm -rf -- $remote"' EXIT

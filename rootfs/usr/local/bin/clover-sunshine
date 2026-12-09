@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# On-demand Sunshine remote desktop launcher for Xiaomi Mi Pad 4 (clover).
+# Runs cleanly without a permanent background systemd service: zero overhead
+# when idle or running headless SSH workloads.
+#
+# Usage:
+#   sudo clover-sunshine start [h264|hevc]
+#   sudo clover-sunshine stop
+#   clover-sunshine status
+#   clover-sunshine logs
+
+BASE_DIR="${CLOVER_SUNSHINE_DIR:-/opt/clover-sunshine}"
+ROOT_DIR="$BASE_DIR/root"
+PROFILE_DIR="$BASE_DIR/profile"
+CONF_FILE="$PROFILE_DIR/sunshine/sunshine.conf"
+LOG_FILE="/run/clover-sunshine.log"
+PASS_FILE="$BASE_DIR/admin.pass"
+DESKTOP_USER="${CLOVER_DESKTOP_USER:-desktop}"
+
+usage() {
+    cat <<'EOF'
+Usage: clover-sunshine <start [h264|hevc] | stop | status | logs>
+
+Environment overrides:
+  CLOVER_VENUS_MAX_QP   Override Venus CBR max QP (default: 30 for H.264, 34 for HEVC)
+  CLOVER_SUNSHINE_DIR   Install prefix (default: /opt/clover-sunshine)
+EOF
+}
+
+find_bin() {
+    if [[ -x "$ROOT_DIR/usr/bin/sunshine" ]]; then
+        printf '%s\n' "$ROOT_DIR/usr/bin/sunshine"
+    elif command -v sunshine >/dev/null 2>&1; then
+        command -v sunshine
+    else
+        echo "Error: sunshine binary not found in $ROOT_DIR/usr/bin/sunshine or PATH" >&2
+        exit 1
+    fi
+}
+
+ensure_config() {
+    install -d -m 0755 "$PROFILE_DIR/sunshine"
+    if [[ ! -f "$CONF_FILE" ]]; then
+        cat > "$CONF_FILE" <<'CONF'
+capture = wlr
+encoder = vaapi
+output_name = DSI-1
+adapter_name = /dev/dri/renderD128
+hevc_mode = 1
+av1_mode = 1
+system_tray = disabled
+stream_audio = disabled
+keyboard = enabled
+mouse = enabled
+gamepad = disabled
+upnp = disabled
+port = 47989
+address_family = ipv4
+origin_web_ui_allowed = lan
+sunshine_name = Mi Pad 4 Clover
+min_log_level = info
+CONF
+    fi
+    chown -R "$DESKTOP_USER:$DESKTOP_USER" "$PROFILE_DIR"
+}
+
+cmd_stop() {
+    if pkill -x sunshine 2>/dev/null; then
+        sleep 0.5
+        pkill -9 -x sunshine 2>/dev/null || true
+        echo "Sunshine stopped."
+    else
+        echo "Sunshine is not running."
+    fi
+}
+
+cmd_status() {
+    if pgrep -a -x sunshine; then
+        echo "Config: $CONF_FILE"
+        echo "Log:    $LOG_FILE"
+        if [[ -f "$PASS_FILE" && -r "$PASS_FILE" ]]; then
+            echo "Web UI: https://$(hostname -I | awk '{print $1}'):47990 (user: clover)"
+        fi
+    else
+        echo "Sunshine is not running."
+        return 1
+    fi
+}
+
+cmd_logs() {
+    if [[ -f "$LOG_FILE" ]]; then
+        tail -n 60 "$LOG_FILE"
+    else
+        echo "No log file at $LOG_FILE"
+    fi
+}
+
+cmd_start() {
+    if [[ $(id -u) -ne 0 ]]; then
+        echo "Error: 'clover-sunshine start' requires root (to bind private /dev/uinput and enter desktop namespace)." >&2
+        exit 1
+    fi
+
+    local codec_mode="${1:-h264}"
+    case "$codec_mode" in
+        h264|hevc) ;;
+        *) echo "Unsupported codec mode: $codec_mode (use h264 or hevc)" >&2; exit 2 ;;
+    esac
+
+    local sun_bin
+    sun_bin=$(find_bin)
+    ensure_config
+
+    pkill -x sunshine 2>/dev/null || true
+    sleep 0.4
+
+    local compositor runtime display
+    compositor=$(pgrep -u "$DESKTOP_USER" -f 'Hyprland' | head -n 1 || true)
+    if [[ -z $compositor ]]; then
+        compositor=$(pgrep -u "$DESKTOP_USER" -x labwc | head -n 1 || true)
+    fi
+    if [[ -z $compositor ]]; then
+        echo "Error: no active Wayland compositor (Hyprland/labwc) found for user $DESKTOP_USER." >&2
+        exit 1
+    fi
+
+    runtime="/run/user/$(id -u "$DESKTOP_USER")"
+    display=$(runuser -u "$DESKTOP_USER" -- env XDG_RUNTIME_DIR="$runtime" systemctl --user show-environment 2>/dev/null \
+        | sed -n 's/^WAYLAND_DISPLAY=//p' | head -n 1 || true)
+    if [[ -z $display ]]; then
+        display=$(find "$runtime" -maxdepth 1 -type s -name 'wayland-*' -printf '%f\n' | sort | head -n 1 || true)
+    fi
+    test -n "$display" || { echo "Error: WAYLAND_DISPLAY not found in $runtime" >&2; exit 1; }
+
+    local ld_path=""
+    if [[ -d "$ROOT_DIR/usr/lib/aarch64-linux-gnu" ]]; then
+        ld_path="$ROOT_DIR/usr/lib/aarch64-linux-gnu"
+    fi
+
+    local -a extra_env
+    if [[ $codec_mode == hevc ]]; then
+        sed -i 's/^hevc_mode = .*/hevc_mode = 2/' "$CONF_FILE"
+        extra_env=(
+            CLOVER_VAAPI_VENUS_DIRECT=1
+            CLOVER_VAAPI_VENUS_HEVC=1
+            "CLOVER_VENUS_MAX_QP=${CLOVER_VENUS_MAX_QP:-34}"
+        )
+    else
+        sed -i 's/^hevc_mode = .*/hevc_mode = 1/' "$CONF_FILE"
+        extra_env=(
+            CLOVER_VAAPI_VENUS_DIRECT=1
+            "CLOVER_VENUS_MAX_QP=${CLOVER_VENUS_MAX_QP:-30}"
+        )
+    fi
+
+    if [[ ! -f "$PROFILE_DIR/sunshine/sunshine_state.json" ]]; then
+        local pass
+        pass=$(openssl rand -hex 12)
+        printf '%s\n' "$pass" > "$PASS_FILE"
+        chmod 0600 "$PASS_FILE"
+        nsenter -t "$compositor" -m -- runuser -u "$DESKTOP_USER" -- env -i \
+            PATH=/usr/bin:/bin HOME="/home/$DESKTOP_USER" \
+            XDG_CONFIG_HOME="$PROFILE_DIR" XDG_CACHE_HOME="$PROFILE_DIR" \
+            XDG_RUNTIME_DIR="$runtime" WAYLAND_DISPLAY="$display" \
+            ${ld_path:+LD_LIBRARY_PATH="$ld_path"} \
+            LIBVA_DRIVER_NAME=msm LIBVA_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/dri \
+            "$sun_bin" --creds clover "$pass" > /dev/null 2>&1 || true
+    fi
+
+    if [[ ! -e "$BASE_DIR/assets" && -d "$ROOT_DIR/usr/share/sunshine" ]]; then
+        ln -s root/usr/share/sunshine "$BASE_DIR/assets"
+    fi
+    nsenter -t "$compositor" -m -- runuser -u "$DESKTOP_USER" -- \
+        env XDG_RUNTIME_DIR="$runtime" WAYLAND_DISPLAY="$display" wlopm --on DSI-1 2>/dev/null || true
+
+    local work_dir="$BASE_DIR"
+
+    nohup nsenter -t "$compositor" -m -- unshare --mount --propagation private bash -ceu '
+        desktop_user=$1; runtime=$2; display=$3; profile=$4; conf=$5; sun_bin=$6; work_dir=$7; ld_path=$8
+        shift 8
+        tmp=$(mktemp -d /run/.clover-uinput.XXXXXX)
+        mount -t tmpfs -o mode=0700,nosuid,noexec tmpfs "$tmp"
+        read -r major minor < <(stat -c "%t %T" /dev/uinput)
+        mknod -m 600 "$tmp/uinput" c "$((16#$major))" "$((16#$minor))"
+        chown "$desktop_user:$desktop_user" "$tmp/uinput"
+        mount --bind "$tmp/uinput" /dev/uinput
+        umount "$tmp" && rmdir "$tmp"
+        exec runuser -u "$desktop_user" -- env -i \
+            PATH=/usr/bin:/bin HOME="/home/$desktop_user" \
+            XDG_CONFIG_HOME="$profile" XDG_CACHE_HOME="$profile" \
+            XDG_RUNTIME_DIR="$runtime" WAYLAND_DISPLAY="$display" \
+            ${ld_path:+LD_LIBRARY_PATH="$ld_path"} \
+            LIBVA_DRIVER_NAME=msm LIBVA_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/dri \
+            CLOVER_SUNSHINE_CAPTURE_POOL=1 CLOVER_SUNSHINE_PACED=1 \
+            "$@" \
+            bash -c "cd \"$work_dir\" && exec \"$sun_bin\" \"$conf\""
+    ' -- "$DESKTOP_USER" "$runtime" "$display" "$PROFILE_DIR" "$CONF_FILE" "$sun_bin" "$work_dir" "$ld_path" "${extra_env[@]}" \
+        > "$LOG_FILE" 2>&1 < /dev/null &
+
+    sleep 1.2
+    if pgrep -x sunshine >/dev/null; then
+        echo "Sunshine started ($codec_mode, system Venus VA-API, max QP=${CLOVER_VENUS_MAX_QP:-$([[ $codec_mode == hevc ]] && echo 34 || echo 30)})."
+        echo "Log: $LOG_FILE"
+    else
+        echo "Error: Sunshine failed to start. Last log lines:" >&2
+        tail -n 30 "$LOG_FILE" >&2 || true
+        exit 1
+    fi
+}
+
+case "${1:-}" in
+    start)  cmd_start "${2:-h264}" ;;
+    stop)   cmd_stop ;;
+    status) cmd_status ;;
+    logs)   cmd_logs ;;
+    -h|--help|help|"") usage ;;
+    *) echo "Unknown subcommand: $1" >&2; usage; exit 2 ;;
+esac

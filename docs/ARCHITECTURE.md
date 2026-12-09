@@ -10,16 +10,18 @@ This repository follows a clean four-layer ARM64 Linux device port structure (in
 2. **Patched Driver & Userspace Packages (`packages/`)**
    - **`mesa-ubuntu/`**: Ubuntu 24.04 Mesa `25.2.8` with Freedreno A512 2D blit backport built as standard `.deb` packages (`+clover1`).
    - **`hypryou-nix/`**: Unified Nix expression producing Hyprland + **patched Mesa 26.3.1 (upstream MR !45483)** + patched HyprYou in a single atomic closure (`/opt/clover-hypryou`).
-   - **`qcom-va-driver/`**: Qualcomm Venus VA-API driver (`msm_drv_video.so`) with H.264 encode + decode enabled for Clover LTE.
+   - **`qcom-va-driver/`**: Qualcomm Venus VA-API driver (`msm_drv_video.so`) with H.264/HEVC decode & encode, direct WC DMA-BUF import, and full-resolution CBR `MAX_QP` cap for Clover LTE.
+   - **`sunshine/`**: Upstream Sunshine `wlr-screencopy` capture-pool & frame-pacing patch, paired with the strictly on-demand `clover-sunshine` CLI (no permanent systemd service).
    - **`iio-sensor-proxy/`**: Built as a standard patched `.deb` replacing upstream `iio-sensor-proxy` directly (no systemd `ExecStart` drop-in hack).
    - **`wifi-daemons/`**: Upstream Qualcomm `tqftpserv` and `diag-router` binaries.
 
 3. **Declarative Rootfs Overlay (`rootfs/`) — Minimal Services Policy**
    - Prefer **kernel drivers, udev rules, `/etc/fstab`, `systemd-networkd`, and standard upstream packages** over custom daemon scripts:
      - **Removed** `clover-input-bridge.service` (Python virtual trackpad / `/proc/interrupts` polling / power-key interceptor). Power button is routed natively via `logind` (`HandlePowerKey=ignore`) → Hyprland `XF86PowerOff`. Touch issues are handled in the kernel driver or DT.
-     - **Removed** `clover-wifi-firmware.service` and `clover-wifi-mss.service` shell polling. Factory `modem` partition mounts declaratively via `/etc/fstab`; standard Qualcomm `rmtfs` + `tqftpserv` + `diag-router` + `modules-load.d` handle firmware delivery.
+     - **Removed** `clover-wifi-firmware.service` and `clover-wifi-mss.service` shell polling. Factory `modem` partition mounts declaratively via `/etc/fstab`; standard Qualcomm `rmtfs` + `tqftpserv` + `diag-router` + `modules-load.d` handle firmware delivery; NetworkManager disables Wi-Fi power-save via `99-clover-wifi-powersave-off.conf`.
      - **Removed** `clover-notification-led` and `clover-power-action` sudo wrappers. Charging LED uses the kernel `qcom-battery-charging-or-full` DTS trigger; Fastboot/Recovery reboot uses standard `systemctl reboot bootloader|recovery`.
-     - **Removed** `FD_MESA_DEBUG=noblit` Chrome workaround; both Mesa stacks now contain the hardware A512 blit fix.
+     - **Removed** `FD_MESA_DEBUG=noblit` Chrome workaround; both Mesa stacks contain the hardware A512 blit fix (MR !45483), and `clover-chrome` uses `FD_MESA_DEBUG=sysmem` only to avoid A5xx GMEM depth/stencil tile-restore corruption while preserving full GPU acceleration.
+     - **No background streaming daemon**: `clover-sunshine` is strictly on-demand CLI (`start`/`stop`/`status`/`logs`), leaving headless SSH workloads completely idle.
      - Optional USB RNDIS gadget (`CLOVER_USB_GADGET=yes`) only sets up ConfigFS; IP `172.16.42.1/24` is managed declaratively by `systemd-networkd`.
 
 4. **Unified Boot & Reproducible Image Assembly (`boot/`, `scripts/`)**

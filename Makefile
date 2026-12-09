@@ -14,8 +14,8 @@ SSH_PUBKEY     ?=
 ORIG_BOOT      ?=
 LOCAL_FIRMWARE ?=
 BT_MAC_FILE    ?=
-WIN_HOST       ?= dingyi@10.114.41.218
-WIN_DEST       ?= G:\projects\mi-pad-4-ubuntu\build-src
+WIN_HOST       ?= user@windows-host
+WIN_DEST       ?= C:\clover-build\build-src
 
 .PHONY: help check fetch kernel packages-hypryou packages-mesa-ubuntu packages-vaapi packages-wifi \
         packages rootfs boot export-wsl

@@ -9,6 +9,7 @@ echo "[check] Verifying shell script syntax..."
 while IFS= read -r -d '' f; do
     bash -n "$f"
 done < <(find kernel packages scripts tests -type f -name '*.sh' -print0)
+bash -n rootfs/usr/local/bin/clover-sunshine
 
 for f in boot/initramfs/init \
          rootfs/usr/local/bin/clover-chrome \
@@ -34,7 +35,7 @@ done < kernel/series
 
 echo "[check] Verifying hygiene rules (no bytecode, no noblit workaround, no removed hacky services)..."
 ! find . -path ./.git -prune -o \( -name '*.pyc' -o -name '__pycache__' -o -name '.DS_Store' \) -print | grep -q .
-! grep -Eq '^export FD_MESA_DEBUG=' rootfs/usr/local/bin/clover-chrome
+! grep -Eq 'FD_MESA_DEBUG=.*noblit' rootfs/usr/local/bin/clover-chrome
 ! test -e rootfs/etc/systemd/system/clover-input-bridge.service
 ! test -e rootfs/etc/systemd/system/clover-wifi-mss.service
 

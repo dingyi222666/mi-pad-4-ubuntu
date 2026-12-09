@@ -3,11 +3,11 @@ set -euo pipefail
 
 # Export a clean Git snapshot via `git archive` and unpack it on Windows/WSL for self-contained builds.
 # Assumes SSH to WIN_HOST lands directly in PowerShell (pwsh).
-# Usage: scripts/export-to-wsl.sh [win-ssh-host] [win-dest-dir] [git-ref]
+# Usage: scripts/export-to-wsl.sh <win-ssh-host> [win-dest-dir] [git-ref]
 
 repo_root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
-win_host=${1:-dingyi@10.114.41.218}
-win_dest=${2:-G:\projects\mi-pad-4-ubuntu\build-src}
+win_host=${1:?pass Windows SSH host (e.g. user@192.168.1.100)}
+win_dest=${2:-C:\clover-build\build-src}
 git_ref=${3:-HEAD}
 
 if ! git -C "$repo_root" diff --quiet || ! git -C "$repo_root" diff --cached --quiet; then

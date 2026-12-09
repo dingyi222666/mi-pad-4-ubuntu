@@ -1,23 +1,21 @@
 # Build, Export, and Flashing Workflow
 
-## 1. Authoritative Local Repo (macOS) → Windows/WSL Export
+## 1. Local Development → Optional Windows/WSL Export
 
-Develop, edit, and commit cleanly in `/Users/dingyi/projects/custom_projects/mi-pad-4-ubuntu` on macOS, then export a verified `git archive` tarball to Windows/WSL:
+Develop, edit, and commit cleanly in your local Git checkout, then optionally export a SHA-256-verified `git archive` tarball to a Windows/WSL2 build host:
 
 ```bash
 make check
-make export-wsl
-# Optional overrides:
-# make export-wsl WIN_HOST=dingyi@10.114.41.218 WIN_DEST='G:\projects\mi-pad-4-ubuntu\build-src'
+make export-wsl WIN_HOST=user@windows-host WIN_DEST='C:\clover-build\build-src'
 ```
 
-`scripts/export-to-wsl.sh` packs `git archive HEAD`, verifies SHA-256 on Windows, and extracts cleanly into `G:\projects\mi-pad-4-ubuntu\build-src` (visible inside WSL2 as `/mnt/g/projects/mi-pad-4-ubuntu/build-src`).
+`scripts/export-to-wsl.sh` packs `git archive HEAD`, verifies SHA-256 on Windows (expecting SSH to land directly in PowerShell `pwsh`), and extracts cleanly into `WIN_DEST` (accessible inside WSL2 under `/mnt/<drive>/...`).
 
 ## 2. Full From-Scratch Build (WSL2 Ubuntu / Linux)
 
-Store large build workspaces and outputs on `E:` (e.g. `/mnt/e/clover-work`), keeping `G:\wsl\ext4.vhdx` lean.
+Store large build workspaces and outputs on a fast drive with at least 40 GiB free (e.g. `WORK=/mnt/d/clover-work`), keeping your WSL root disk lean.
 
-### Host Prerequisites (WSL2 Ubuntu)
+### Host Prerequisites (Ubuntu / WSL2 Ubuntu)
 
 ```bash
 sudo apt-get update
@@ -27,13 +25,13 @@ sudo apt-get install -y \
   curl gpg python3 docker.io qemu-user-static binfmt-support
 ```
 
-Ensure Docker daemon is running with `linux/arm64` binfmt support enabled.
+Ensure the Docker daemon is running with `linux/arm64` binfmt support enabled.
 
 ### Build Stages
 
 ```bash
-cd /mnt/g/projects/mi-pad-4-ubuntu/build-src
-export WORK=/mnt/e/clover-work
+cd /path/to/mi-pad-4-ubuntu
+export WORK=/path/to/clover-work
 
 # 1. Fetch & verify all pinned upstream tarballs and public firmware
 make WORK="$WORK" fetch
@@ -42,11 +40,12 @@ make WORK="$WORK" fetch
 # Add CLOVER_DISABLE_TOUCH=yes if building for a tablet with a damaged touchscreen digitizer
 make WORK="$WORK" kernel
 
-# 3. Build patched Mesa (Ubuntu .deb + Nix HyprYou/Mesa 26.3.1), Venus VA-API, Wi-Fi helpers, sensor-proxy
+# 3. Build patched Mesa (Ubuntu .deb + Nix HyprYou/Mesa 26.3.1), Venus VA-API, Wi-Fi helpers
 make WORK="$WORK" packages
 
 # 4. Build clean from-scratch rootfs image (emmc or sd)
 # Pass LOCAL_FIRMWARE=/path/to/device-firmware for private Venus/audio/Wi-Fi board-2.bin/sensor blobs
+# Optional: override wallpaper with CLOVER_WALLPAPER=/path/to/wallpaper.jpg
 sudo make WORK="$WORK" \
   ROOT_TARGET=emmc \
   ROOT_SIZE_GIB=12 \
@@ -65,11 +64,11 @@ make WORK="$WORK" \
 ## 3. Safe Testing & Flashing Rules
 
 1. **Always verify USB enumeration first** (`adb devices` / `fastboot devices`).
-2. **Never format `userdata`, never overwrite `recovery`, never touch persist/modem/GPT.**
+2. **Never format `userdata`, never overwrite `recovery`, never touch `persist`/`modem`/GPT.**
 3. **Always trial-boot first** with `fastboot boot boot-clover-emmc.img` (RAM-only, does not overwrite the `boot` partition).
-4. Verify over SSH:
+4. Verify over SSH (`ssh cloveradmin@172.16.42.1`):
    - Root UUID matches `ROOTFS-UUID`
    - Both Mesa stacks report `FD512` and pass A512 blit (`tests/hardware/probe-clover-a512-blit.py`)
-   - Chrome renders glyphs cleanly without `FD_MESA_DEBUG=noblit`
+   - Chrome renders glyphs and small vector icons cleanly (`FD_MESA_DEBUG=sysmem`, with `noblit` unset)
    - Hyprland/HyprYou desktop (200% landscape), display DPMS wake, Wi-Fi, audio, and SSH all work
 5. Only flash `fastboot flash boot boot-clover-emmc.img` after trial-boot validation passes and recovery access is verified. Keep your known-good previous `boot.img` backup to roll back at any time.
