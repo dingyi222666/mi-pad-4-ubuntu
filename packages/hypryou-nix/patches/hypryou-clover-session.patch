@@ -193,7 +193,7 @@ diff --git a/hypryou/src/modules/power.py b/hypryou/src/modules/power.py
 +    async def _reboot_mode(self, mode: str) -> None:
 +        try:
 +            process = await asyncio.create_subprocess_exec(
-+                "/usr/bin/sudo", "-n", "/usr/bin/systemctl", "reboot", mode
++                "/usr/bin/sudo", "-n", "/usr/sbin/reboot", mode
 +            )
 +            if await process.wait() == 0:
 +                return

@@ -1,10 +1,12 @@
 [Unit]
 Description=Qualcomm TFTP firmware server (tqftpserv)
-After=lib-firmware-qcom-modem.mount systemd-modules-load.service
-Requires=lib-firmware-qcom-modem.mount
+RequiresMountsFor=/lib/firmware/qcom/modem
+After=systemd-modules-load.service rmtfs.service diag-router.service
+Wants=rmtfs.service diag-router.service
 
 [Service]
 ExecStart=/usr/local/libexec/tqftpserv -d
+ExecStartPost=/bin/sh -c 'sleep 1; for r in /sys/class/remoteproc/remoteproc*; do [ "$(cat "$r/name" 2>/dev/null)" = 4080000.remoteproc ] && [ "$(cat "$r/state" 2>/dev/null)" = offline ] && echo start > "$r/state"; done; true'
 BindReadOnlyPaths=/lib/firmware/qcom/modem/image:/usr/lib/firmware
 Restart=on-failure
 RestartSec=2
