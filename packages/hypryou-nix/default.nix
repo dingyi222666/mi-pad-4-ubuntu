@@ -15,12 +15,13 @@ let
     inherit nixpkgs;
   };
 
-  pkgs = nixpkgs.legacyPackages.${system}.extend (_: _: {
+  basePkgs = nixpkgs.legacyPackages.${system};
+  pkgs = basePkgs.extend (_: _: {
     astal = astal.packages.${system};
   });
 
   # Patched Mesa 26.3.1 with upstream MR !45483 (Freedreno A512 2D blit fix)
-  mesa = pkgs.mesa.overrideAttrs (old: {
+  mesa = basePkgs.mesa.overrideAttrs (old: {
     version = "26.3.1";
     src = mesaArchive;
     patches = (old.patches or []) ++ [ mesaBlitPatch ];

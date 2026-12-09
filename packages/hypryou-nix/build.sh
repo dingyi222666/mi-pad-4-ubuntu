@@ -43,20 +43,28 @@ cache_network=()
 if [[ -n $cache_address ]]; then cache_network=(--add-host "cache.nixos.org:$cache_address"); fi
 
 nix_volume=${CLOVER_NIX_VOLUME:-clover-hypryou-build-store}
+prebuilt_mesa=${CLOVER_PREBUILT_NIX_MESA:-}
+mesa_mounts=()
+if [[ -n $prebuilt_mesa ]]; then
+    (cd "$prebuilt_mesa" && sha256sum -c SHA256SUMS)
+    mesa_mounts+=(--mount "type=bind,src=$(realpath -e "$prebuilt_mesa"),dst=/prebuilt-mesa,readonly")
+fi
+
 docker run --rm --network host "${cache_network[@]}" \
     --volume "$nix_volume:/nix" \
     --mount "type=bind,src=$downloads,dst=/downloads,readonly" \
+    --mount "type=bind,src=$nixpkgs_archive,dst=/nixpkgs.tar.gz,readonly" \
     --mount "type=bind,src=$mesa_archive,dst=/mesa-26.3.1.tar.xz,readonly" \
     --mount "type=bind,src=$here/mesa-26.3.1-mr45483.patch,dst=/mr45483.patch,readonly" \
     --mount "type=bind,src=$here,dst=/pkg,readonly" \
+    "${mesa_mounts[@]}" \
     --mount "type=bind,src=$publish,dst=/output" \
     "$NIX_IMAGE" \
     sh -eu -c '
-        nixpkgs_arc="/downloads/nixpkgs-$1.tar.gz"
-        hypryou_arc="/downloads/hypryou-$2.tar.gz"
-        astal_arc="/downloads/astal-$3.tar.gz"
-        jobs="$4"
-        substituters="$5"
+        hypryou_arc="/downloads/hypryou-$1.tar.gz"
+        astal_arc="/downloads/astal-$2.tar.gz"
+        jobs="$3"
+        substituters="$4"
 
         nix_build() {
             attr="$1"
@@ -67,7 +75,7 @@ docker run --rm --network host "${cache_network[@]}" \
                 build --impure --extra-platforms aarch64-linux --option sandbox false \
                 --max-jobs 1 --cores "$jobs" --no-link --print-out-paths \
                 --file /pkg/default.nix \
-                --argstr nixpkgsArchive "$nixpkgs_arc" \
+                --argstr nixpkgsArchive /nixpkgs.tar.gz \
                 --arg mesaArchive /mesa-26.3.1.tar.xz \
                 --argstr hypryouArchive "$hypryou_arc" \
                 --argstr astalArchive "$astal_arc" \
@@ -76,7 +84,11 @@ docker run --rm --network host "${cache_network[@]}" \
         }
 
         nix_build hyprland > /output/hyprland.path
-        nix_build mesa     > /output/mesa.path
+        if [ -f /prebuilt-mesa/mesa.path ] && [ -d "$(cat /prebuilt-mesa/mesa.path)/lib/dri" ]; then
+            cp /prebuilt-mesa/mesa.path /output/mesa.path
+        else
+            nix_build mesa > /output/mesa.path
+        fi
         nix_build hypryou  > /output/hypryou.path
 
         mesa_path=$(cat /output/mesa.path)
@@ -88,7 +100,7 @@ docker run --rm --network host "${cache_network[@]}" \
         cd /output
         sha256sum hypryou-mesa-runtime.tar.gz hyprland.path mesa.path hypryou.path closure.paths > HYPRYOU-RUNTIME-SHA256SUMS
         sha256sum -c HYPRYOU-RUNTIME-SHA256SUMS
-    ' clover "$NIXPKGS_REV" "$HYPRYOU_REV" "$ASTAL_REV" "$jobs" "$NIX_SUBSTITUTERS"
+    ' clover "$HYPRYOU_REV" "$ASTAL_REV" "$jobs" "$NIX_SUBSTITUTERS"
 
 rm -rf "$output"
 mv -T "$publish" "$output"
