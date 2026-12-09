@@ -29,3 +29,6 @@ __pycache__/
 ._*
 *.swp
 *~
+
+# Third-party local wallpaper (kept locally, not redistributed)
+assets/wallpapers/blue-archive-mela-arona.jpg
