@@ -33,7 +33,7 @@
 | 音频（TAS2557 + UCM2） | **正常** | 外放扬声器与麦克风通过 ALSA UCM2 + PipeWire 正常工作 |
 | 传感器（Qualcomm SMGR IIO） | **正常** | 加速度计、陀螺仪、磁力计、光感（`qcom-smgr` + 补丁版 `iio-sensor-proxy`） |
 | 充电与状态指示灯 | **正常** | PM660 充电、`inhibit-charge` 遥测、内核 LED 触发器 |
-| CPU（`sdm660-mainline`） | **正常（固定频率）** | 负载下温控良好（约 37–44 °C）；上游 SDM660 OSM `cpufreq` 调频驱动尚未合入主线 |
+| CPU 调频（`qcom-cpufreq-hw` + CPRh） | **正常** | 完整 SDM660 OS 编程 OSM 动态调频（小核 `300–1843.2 MHz` / 大核 `300–2208.0 MHz`，`schedutil`，基于实机熔丝 open-loop 电压）+ 70 °C 温控自动降频 |
 | 触摸屏（FT5406） | **可选** | 内含 10 点全帧驱动补丁；若屏幕触摸已物理损坏，构建内核时可传 `CLOVER_DISABLE_TOUCH=yes` 禁用 |
 | 蓝牙 / 相机 / 蜂窝网络 | **部分 / 实验性** | 注入 `BD_ADDR` 后蓝牙 HCI 可用；CAMSS 相机实验代码保留在 `exp/sunshine-camera` 分支 |
 
@@ -113,5 +113,5 @@ sudo clover-sunshine stop         # 用完停止
 ## 免责声明与致谢
 
 - **刷机安全**：切勿格式化 `userdata` 或覆盖 `recovery`；每次新内核/镜像务必先使用 `fastboot boot` 临时内存引导验证无误后再刷入 `boot` 分区。
-- 感谢上游社区：[sdm660-mainline/linux](https://github.com/sdm660-mainline/linux)、[Mesa](https://gitlab.freedesktop.org/mesa/mesa)、[radxa-pkg/qcom-va-driver](https://github.com/radxa-pkg/qcom-va-driver)、[Hyprland](https://hyprland.org/)、[HyprYou](https://github.com/koeqaife/hyprland-material-you) 与 [LizardByte/Sunshine](https://github.com/LizardByte/Sunshine)。
+- 感谢上游社区：[sdm660-mainline/linux](https://github.com/sdm660-mainline/linux)、[GlassineOS/linux](https://github.com/GlassineOS/linux) 与 [SoMainline](https://github.com/SoMainline/linux)（SDM660 CPRh/OSM CPU 调频）、[Mesa](https://gitlab.freedesktop.org/mesa/mesa)、[radxa-pkg/qcom-va-driver](https://github.com/radxa-pkg/qcom-va-driver)、[Hyprland](https://hyprland.org/)、[HyprYou](https://github.com/koeqaife/hyprland-material-you) 与 [LizardByte/Sunshine](https://github.com/LizardByte/Sunshine)。
 - 从官方系统提取的私有高通固件（modem/venus/音频/传感器等）**未包含**在本仓库中，需自行从设备提取后通过 `LOCAL_FIRMWARE` 传入。

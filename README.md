@@ -33,7 +33,7 @@ Native mainline Linux (`7.2.15-sdm660-clover`) + **Ubuntu 24.04 ARM64** port for
 | Audio (TAS2557 + UCM2) | **Working** | Speakers + microphone via ALSA UCM2 & PipeWire |
 | Sensors (Qualcomm SMGR IIO) | **Working** | Accel, gyro, mag, buffered ALS via `qcom-smgr` + patched `iio-sensor-proxy` |
 | Charging & Status LED | **Working** | PM660 charging, `inhibit-charge` telemetry, kernel LED trigger |
-| CPU (`sdm660-mainline`) | **Working (fixed clock)** | Runs cool (~37–44 °C under load); upstream SDM660 OSM `cpufreq` driver not yet merged |
+| CPU DVFS (`qcom-cpufreq-hw` + CPRh) | **Working** | Full SDM660 OS-programmed OSM scaling (`300–1843.2 MHz` Silver / `300–2208.0 MHz` Gold, `schedutil`, open-loop fused CPRh voltages) + 70 °C thermal `cooling-maps` |
 | Touchscreen (FT5406) | **Optional** | 10-point driver patch included; pass `CLOVER_DISABLE_TOUCH=yes` for units with broken digitizers |
 | Bluetooth / Camera / Cellular | **Partial / Exp.** | BT HCI works with injected BD_ADDR; CAMSS lives on `exp/sunshine-camera` |
 
@@ -113,5 +113,5 @@ sudo clover-sunshine stop         # Zero background overhead when stopped
 ## Disclaimer & Credits
 
 - **Do not format `userdata` or overwrite `recovery`** — always trial-boot with `fastboot boot` first before flashing `boot`.
-- Built on upstream [sdm660-mainline/linux](https://github.com/sdm660-mainline/linux), [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [radxa-pkg/qcom-va-driver](https://github.com/radxa-pkg/qcom-va-driver), [Hyprland](https://hyprland.org/), [HyprYou](https://github.com/koeqaife/hyprland-material-you), and [LizardByte/Sunshine](https://github.com/LizardByte/Sunshine).
+- Built on upstream [sdm660-mainline/linux](https://github.com/sdm660-mainline/linux), [GlassineOS/linux](https://github.com/GlassineOS/linux) & [SoMainline](https://github.com/SoMainline/linux) (SDM660 CPRh/OSM CPU DVFS), [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [radxa-pkg/qcom-va-driver](https://github.com/radxa-pkg/qcom-va-driver), [Hyprland](https://hyprland.org/), [HyprYou](https://github.com/koeqaife/hyprland-material-you), and [LizardByte/Sunshine](https://github.com/LizardByte/Sunshine).
 - Private Qualcomm firmware blobs extracted from the stock device are **not** included in this repository.

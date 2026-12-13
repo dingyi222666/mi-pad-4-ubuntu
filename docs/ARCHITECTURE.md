@@ -5,7 +5,7 @@ This repository follows a clean four-layer ARM64 Linux device port structure (in
 1. **Kernel & Board DTS (`kernel/`)**
    - Pinned `sdm660-mainline` Linux source + ordered `kernel/series` driver patches + declarative `kernel/config/clover.fragment`.
    - BOE 8-inch NT51021 panel initialization is a proper unified diff (`kernel/patches/display/panel-nt51021-boe-8inch-stock.patch`), not a code-rewriting script.
-   - Verified hardware fixes graduated into default `series`: DPU `< 5` DPMS wake fix, Venus HFI3 encoder compat, Venus SDM660 shared-clock runtime PM fix, ath10k WCN3990 QMI/VHT80/WMI fixes, qcom-smgr buffered IIO fixes, PM660 SMBX telemetry, and FT5406 10-point full-frame touch reporting (with optional `CLOVER_DISABLE_TOUCH=yes` DT disable for damaged digitizers).
+   - Verified hardware fixes graduated into default `series`: DPU `< 5` DPMS wake fix, Venus HFI3 encoder compat, Venus SDM660 shared-clock runtime PM fix, ath10k WCN3990 QMI/VHT80/WMI fixes, qcom-smgr buffered IIO fixes, PM660 SMBX telemetry, SDM660 CPRh + SAW v4.1 L2 AVS + OS-programmed OSM CPU frequency scaling (`300–1843.2 MHz` Silver / `300–2208.0 MHz` Gold + 70 °C thermal cooling maps in `clover-cpufreq.dtsi`), and FT5406 10-point full-frame touch reporting (with optional `CLOVER_DISABLE_TOUCH=yes` DT disable for damaged digitizers).
 
 2. **Patched Driver & Userspace Packages (`packages/`)**
    - **`mesa-ubuntu/`**: Ubuntu 24.04 Mesa `25.2.8` with Freedreno A512 2D blit backport built as standard `.deb` packages (`+clover1`).
